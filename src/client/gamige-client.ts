@@ -9,6 +9,7 @@ import {
   GamigeApiError,
   GamigeRateLimitError,
   GamigeTimeoutError,
+  GamigeUnexpectedResponseError,
 } from "./errors.js";
 import type {
   GamigeBarcodeResponse,
@@ -54,9 +55,27 @@ export interface GamigeClientOptions {
 
 const DEFAULT_BASE_URL = "https://gamige.com";
 const DEFAULT_USER_AGENT = "gamige-mcp/0.1.0 (+https://gamige.com)";
-const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_TIMEOUT_MS = 8_000;
 const DEFAULT_FUEL_WARMUP_MAX_RETRIES = 3;
 const DEFAULT_FUEL_WARMUP_RETRY_DELAY_MS = 1_500;
+
+function sanitizeSnippet(text: string, maxLength = 200): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, maxLength);
+}
+
+function isTransientUpstreamError(error: unknown): boolean {
+  if (
+    error instanceof GamigeTimeoutError ||
+    error instanceof GamigeRateLimitError ||
+    error instanceof GamigeUnexpectedResponseError
+  ) {
+    return true;
+  }
+  if (error instanceof GamigeApiError) {
+    return error.status >= 500 || error.status === 403;
+  }
+  return error instanceof TypeError;
+}
 
 const DEFAULT_CACHE_TTLS: CacheTtlConfig = {
   search: 180_000,
@@ -183,7 +202,43 @@ export class GamigeApiClient {
       );
     }
 
-    return (await response.json()) as T;
+    const contentType = response.headers.get("content-type") ?? "";
+    const bodyText = await response.text();
+
+    if (contentType !== "" && !/json/i.test(contentType)) {
+      throw new GamigeUnexpectedResponseError(
+        `Gamige API returned non-JSON response (HTTP ${response.status}, content-type: ${contentType}) for ${path} — possible WAF/challenge or maintenance page`,
+        response.status,
+        url,
+        contentType,
+        sanitizeSnippet(bodyText),
+      );
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bodyText);
+    } catch {
+      throw new GamigeUnexpectedResponseError(
+        `Gamige API returned malformed JSON (HTTP ${response.status}) for ${path}`,
+        response.status,
+        url,
+        contentType,
+        sanitizeSnippet(bodyText),
+      );
+    }
+
+    if (parsed === null || typeof parsed !== "object") {
+      throw new GamigeUnexpectedResponseError(
+        `Gamige API returned unexpected JSON payload (HTTP ${response.status}) for ${path}`,
+        response.status,
+        url,
+        contentType,
+        sanitizeSnippet(bodyText),
+      );
+    }
+
+    return parsed as T;
   }
 
   private async withCache<T>(
@@ -195,9 +250,23 @@ export class GamigeApiClient {
     if (cached !== undefined) {
       return cached;
     }
-    const fresh = await fetcher();
-    await this.cache.set(cacheKey, fresh, ttlMs);
-    return fresh;
+
+    try {
+      const fresh = await fetcher();
+      await this.cache.set(cacheKey, fresh, ttlMs);
+      return fresh;
+    } catch (error) {
+      if (isTransientUpstreamError(error) && this.cache.getStale) {
+        const stale = await this.cache.getStale<T>(cacheKey);
+        if (stale !== undefined) {
+          console.warn(
+            `[gamige-client] serving stale cache for ${cacheKey} after upstream error: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return stale;
+        }
+      }
+      throw error;
+    }
   }
 
   async search(params: GamigeSearchParams = {}): Promise<GamigeSearchResponse> {

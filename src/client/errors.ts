@@ -26,6 +26,22 @@ export class GamigeRateLimitError extends GamigeApiError {
   }
 }
 
+export class GamigeUnexpectedResponseError extends GamigeApiError {
+  readonly contentType: string;
+
+  constructor(
+    message: string,
+    status: number,
+    url: string,
+    contentType = "",
+    bodySnippet = "",
+  ) {
+    super(message, status, url, bodySnippet);
+    this.name = "GamigeUnexpectedResponseError";
+    this.contentType = contentType;
+  }
+}
+
 export class GamigeTimeoutError extends Error {
   readonly url: string;
   readonly timeoutMs: number;

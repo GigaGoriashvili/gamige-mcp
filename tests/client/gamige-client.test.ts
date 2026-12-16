@@ -4,6 +4,7 @@ import {
   GamigeApiError,
   GamigeRateLimitError,
   GamigeTimeoutError,
+  GamigeUnexpectedResponseError,
 } from "../../src/client/errors.js";
 import { GamigeApiClient } from "../../src/client/gamige-client.js";
 
@@ -240,5 +241,88 @@ describe("GamigeApiClient", () => {
 
     await expect(client.getTopSavings("en")).rejects.toBeInstanceOf(GamigeApiError);
     await expect(client.getTopSavings("ru")).rejects.toBeInstanceOf(GamigeTimeoutError);
+  });
+
+  it("throws GamigeUnexpectedResponseError on non-JSON HTML/WAF responses or malformed JSON", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response("<html><body>Just a moment...</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response("{not valid json", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+
+    const client = new GamigeApiClient({ fetchFn: fetchMock });
+
+    await expect(client.getCategoryCounts("grocery")).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof GamigeUnexpectedResponseError &&
+        err.contentType.includes("text/html") &&
+        err.message.includes("non-JSON"),
+    );
+
+    await expect(client.getCategoryCounts("pharmacy")).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof GamigeUnexpectedResponseError &&
+        err.message.includes("malformed JSON"),
+    );
+  });
+
+  it("falls back to warm stale cache on transient upstream 500/WAF errors, but still throws on 404", async () => {
+    let now = 10_000;
+    const cache = new InMemoryCacheStore({
+      defaultTtlMs: 1_000,
+      staleRetentionMs: 60_000,
+      now: () => now,
+    });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ counts: { dairy: 42 } }))
+      .mockResolvedValueOnce(new Response("Upstream down", { status: 503 }))
+      .mockResolvedValueOnce(
+        new Response("<html>Cloudflare</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("Not found", { status: 404 }));
+
+    const client = new GamigeApiClient({
+      cache,
+      cacheTtls: { categories: 1_000 },
+      fetchFn: fetchMock,
+    });
+
+    // Populate warm cache
+    expect(await client.getCategoryCounts("grocery")).toEqual({
+      counts: { dairy: 42 },
+    });
+
+    // Expire fresh TTL, upstream returns 503 -> serve stale cache
+    now += 2_000;
+    expect(await client.getCategoryCounts("grocery")).toEqual({
+      counts: { dairy: 42 },
+    });
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    // Upstream returns HTML WAF challenge -> still serves stale cache
+    expect(await client.getCategoryCounts("grocery")).toEqual({
+      counts: { dairy: 42 },
+    });
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+
+    // Non-transient 404 -> still throws
+    await expect(client.getCategoryCounts("grocery")).rejects.toBeInstanceOf(
+      GamigeApiError,
+    );
   });
 });

@@ -14,7 +14,7 @@ const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 3000;
 const DEFAULT_BASE_URL = "https://gamige.com";
 const DEFAULT_USER_AGENT = "gamige-mcp/0.1.0 (+https://gamige.com)";
-const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
 const DEFAULT_CACHE_TTL_MS = 180_000;
 const DEFAULT_CACHE_MAX_ENTRIES = 1000;
 

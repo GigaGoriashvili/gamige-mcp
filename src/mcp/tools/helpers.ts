@@ -40,6 +40,15 @@ export function errorResult(message: string): CallToolResult {
 }
 
 export function formatToolError(error: unknown, context: string): CallToolResult {
+  const errorType = error instanceof Error ? error.name : "UnknownError";
+  const status = error instanceof GamigeApiError ? String(error.status) : "n/a";
+  const rawMessage = error instanceof Error ? error.message : "unexpected error";
+  const shortMessage = rawMessage.replace(/\s+/g, " ").trim().slice(0, 240);
+
+  console.error(
+    `[mcp-tool-error] context="${context}" type=${errorType} status=${status} message="${shortMessage}"`,
+  );
+
   if (error instanceof GamigeRateLimitError) {
     return errorResult(
       `${context}: ${error.message}. Please retry shortly.`,

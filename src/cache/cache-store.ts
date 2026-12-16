@@ -4,6 +4,7 @@
  */
 export interface CacheStore {
   get<T>(key: string): Promise<T | undefined>;
+  getStale?<T>(key: string): Promise<T | undefined>;
   set<T>(key: string, value: T, ttlMs?: number): Promise<void>;
   delete(key: string): Promise<void>;
   clear(): Promise<void>;
@@ -14,6 +15,10 @@ export interface CacheStore {
  */
 export class NoopCacheStore implements CacheStore {
   async get<T>(_key: string): Promise<T | undefined> {
+    return undefined;
+  }
+
+  async getStale<T>(_key: string): Promise<T | undefined> {
     return undefined;
   }
 

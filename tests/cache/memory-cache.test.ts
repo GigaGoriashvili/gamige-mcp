@@ -80,6 +80,36 @@ describe("InMemoryCacheStore", () => {
     expect(cache.size).toBe(1);
     expect(await cache.get("k3")).toBe(3);
   });
+
+  it("retains expired entries via getStale within staleRetentionMs and clears on delete/clear", async () => {
+    let now = 1_000;
+    const cache = new InMemoryCacheStore({
+      defaultTtlMs: 500,
+      staleRetentionMs: 5_000,
+      now: () => now,
+    });
+
+    await cache.set("k1", { ok: true });
+    await cache.set("k2", { ok: false });
+
+    // Advance past fresh TTL but inside staleRetentionMs
+    now += 600;
+    expect(await cache.get("k1")).toBeUndefined();
+    expect(await cache.getStale<{ ok: boolean }>("k1")).toEqual({ ok: true });
+
+    // Delete removes stale entry too
+    await cache.delete("k2");
+    expect(await cache.getStale("k2")).toBeUndefined();
+
+    // Advance past staleRetentionMs -> stale expires too
+    now += 5_000;
+    expect(await cache.getStale("k1")).toBeUndefined();
+
+    // Clear empties stale entries too
+    await cache.set("k3", "v3");
+    await cache.clear();
+    expect(await cache.getStale("k3")).toBeUndefined();
+  });
 });
 
 describe("NoopCacheStore", () => {

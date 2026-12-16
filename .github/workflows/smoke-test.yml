@@ -1,0 +1,26 @@
+name: Live MCP Smoke Test
+
+on:
+  schedule:
+    # Daily at 08:00 UTC (12:00 Tbilisi)
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run live Production MCP smoke test
+        env:
+          MCP_URL: ${{ secrets.MCP_URL || 'https://gamige-mcp.vercel.app/mcp' }}
+          MCP_TOKEN: ${{ secrets.MCP_SMOKE_TOKEN }}
+        run: node scripts/smoke-test.mjs

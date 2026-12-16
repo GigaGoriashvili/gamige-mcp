@@ -158,6 +158,17 @@ curl -i -X POST "https://<your-project>.vercel.app/mcp" \
 
 > **Note:** Whenever you add, update, or remove a token in `MCP_AUTH_TOKENS` (via CLI or Vercel Dashboard → Settings → Environment Variables), redeploy (`npx vercel --prod` or Dashboard Redeploy) so the updated secret takes effect.
 
+## Resilience & Monitoring
+
+- **Vercel timeout alignment**: `vercel.json` sets `maxDuration: 30` on `api/mcp.ts` while upstream requests default to an `8000ms` timeout (`GAMIGE_REQUEST_TIMEOUT_MS`), preventing Vercel `504` kills during slow upstream responses or fuel warm-up retries.
+- **Non-JSON / WAF detection**: `GamigeApiClient` validates `content-type` and JSON parsing on every upstream response and surfaces a typed `GamigeUnexpectedResponseError` if `gamige.com` returns an HTML WAF/challenge or maintenance page.
+- **Stale-if-error warm cache fallback**: if `gamige.com` transiently returns `5xx`, `429`, `403`, a timeout, or a non-JSON challenge page, warm instances automatically serve the last known good cached response (retained up to 1 hour past TTL) instead of failing.
+- **Structured Vercel error logs**: all tool errors log `[mcp-tool-error] context=... type=... status=... message=...` to `stderr` (never logging tokens or query strings) for easy filtering in Vercel Logs.
+- **Automated daily live smoke test**: [.github/workflows/smoke-test.yml](.github/workflows/smoke-test.yml) runs `scripts/smoke-test.mjs` every day at `08:00 UTC` (and on manual `workflow_dispatch`) using the `MCP_SMOKE_TOKEN` GitHub Actions secret to verify auth (`401`), all 9 tools, and live `gamige.com` response schemas. You can also run it manually:
+  ```bash
+  MCP_TOKEN=<your-token> npm run smoke
+  ```
+
 ## Environment Variables
 
 | Variable | Default | Description |
@@ -167,6 +178,6 @@ curl -i -X POST "https://<your-project>.vercel.app/mcp" \
 | `HOST` | `127.0.0.1` | Bind host for local Express server (`src/index.ts`). |
 | `PORT` | `3000` | Bind port for local Express server (`src/index.ts`). |
 | `GAMIGE_USER_AGENT` | `gamige-mcp/0.1.0 (+https://gamige.com)` | User-Agent header for upstream requests. |
-| `GAMIGE_REQUEST_TIMEOUT_MS` | `15000` | Upstream HTTP request timeout in milliseconds. |
+| `GAMIGE_REQUEST_TIMEOUT_MS` | `8000` | Upstream HTTP request timeout in milliseconds. |
 | `GAMIGE_CACHE_DEFAULT_TTL_MS` | `180000` | Default in-memory cache TTL in milliseconds. |
 | `GAMIGE_CACHE_MAX_ENTRIES` | `1000` | Maximum in-memory cache entries before LRU eviction. |
