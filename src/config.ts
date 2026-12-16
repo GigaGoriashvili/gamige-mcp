@@ -2,6 +2,7 @@ export interface ServerConfig {
   host: string;
   port: number;
   gamigeBaseUrl: string;
+  authTokensRaw?: string;
   authToken?: string;
   userAgent: string;
   requestTimeoutMs: number;
@@ -44,7 +45,8 @@ function parsePort(raw: string | undefined, fallback: number): number {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
-  const rawToken = env.GAMIGE_AUTH_TOKEN ?? env.MCP_AUTH_TOKEN;
+  const rawTokens = env.MCP_AUTH_TOKENS?.trim();
+  const rawToken = rawTokens ? undefined : (env.GAMIGE_AUTH_TOKEN ?? env.MCP_AUTH_TOKEN);
   const trimmedToken = rawToken?.trim();
 
   const rawBaseUrl = env.GAMIGE_BASE_URL?.trim() || DEFAULT_BASE_URL;
@@ -72,7 +74,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     ),
   };
 
-  if (trimmedToken) {
+  if (rawTokens) {
+    config.authTokensRaw = rawTokens;
+  } else if (trimmedToken) {
     config.authToken = trimmedToken;
   }
 

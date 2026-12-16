@@ -9,9 +9,9 @@
   "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.vercel.json --noEmit",
     "start": "node dist/index.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.vercel.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -23,6 +23,7 @@
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/node": "^22.15.0",
+    "@vercel/node": "^41.0.2",
     "tsx": "^4.23.0",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"

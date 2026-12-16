@@ -20,14 +20,16 @@ function main(): void {
 
   const app = createHttpApp({
     client,
+    authTokensRaw: config.authTokensRaw,
     authToken: config.authToken,
     baseUrl: config.gamigeBaseUrl,
   });
 
   const server = app.listen(config.port, config.host, () => {
-    const authStatus = config.authToken ? "enabled" : "disabled";
+    const authStatus =
+      config.authTokensRaw || config.authToken ? "enabled" : "disabled";
     console.info(
-      `gamige-mcp listening on http://${config.host}:${config.port}/mcp (Bearer auth: ${authStatus})`,
+      `gamige-mcp listening on http://${config.host}:${config.port}/mcp (Token auth: ${authStatus})`,
     );
   });
 

@@ -2,10 +2,14 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import express, { type Express } from "express";
 import type { GamigeApiClient } from "../client/gamige-client.js";
 import { createGamigeMcpServer } from "../mcp/server.js";
-import { createBearerAuthMiddleware } from "./auth.js";
+import {
+  createBearerAuthMiddleware,
+  resolveAuthTokenEntries,
+} from "./auth.js";
 
 export interface HttpAppOptions {
   client: GamigeApiClient;
+  authTokensRaw?: string;
   authToken?: string;
   baseUrl?: string;
   serverName?: string;
@@ -33,7 +37,11 @@ export function createHttpApp(options: HttpAppOptions): Express {
     });
   });
 
-  const authMiddleware = createBearerAuthMiddleware(options.authToken);
+  const authEntries = resolveAuthTokenEntries({
+    authTokensRaw: options.authTokensRaw,
+    authToken: options.authToken,
+  });
+  const authMiddleware = createBearerAuthMiddleware(authEntries);
 
   app.post("/mcp", authMiddleware, async (req, res) => {
     const server = createGamigeMcpServer(options.client, {
