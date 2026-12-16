@@ -1,0 +1,439 @@
+import type { CacheStore } from "../cache/cache-store.js";
+import { InMemoryCacheStore } from "../cache/memory-cache.js";
+import {
+  emptyNutritionAnalysis,
+  normalizeNutritionAnalysis,
+} from "../domain/formatters.js";
+import type { NormalizedNutritionAnalysis } from "../domain/types.js";
+import {
+  GamigeApiError,
+  GamigeRateLimitError,
+  GamigeTimeoutError,
+} from "./errors.js";
+import type {
+  GamigeBarcodeResponse,
+  GamigeBranchesParams,
+  GamigeBranchesResponse,
+  GamigeCategoryCountsResponse,
+  GamigeCompareResponse,
+  GamigeFuelResponse,
+  GamigeLang,
+  GamigeMobileOperatorsResponse,
+  GamigeProductUrlEntry,
+  GamigeProductUrlsResponse,
+  GamigeRawAnalysisResponse,
+  GamigeSearchParams,
+  GamigeSearchResponse,
+  GamigeTopSavingsResponse,
+} from "./types.js";
+
+export interface CacheTtlConfig {
+  search: number;
+  categories: number;
+  topSavings: number;
+  barcode: number;
+  compare: number;
+  productUrls: number;
+  analysis: number;
+  fuel: number;
+  mobileOperators: number;
+  branches: number;
+}
+
+export interface GamigeClientOptions {
+  baseUrl?: string;
+  userAgent?: string;
+  timeoutMs?: number;
+  cache?: CacheStore;
+  cacheTtls?: Partial<CacheTtlConfig>;
+  fuelWarmupMaxRetries?: number;
+  fuelWarmupRetryDelayMs?: number;
+  fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
+const DEFAULT_BASE_URL = "https://gamige.com";
+const DEFAULT_USER_AGENT = "gamige-mcp/0.1.0 (+https://gamige.com)";
+const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_FUEL_WARMUP_MAX_RETRIES = 3;
+const DEFAULT_FUEL_WARMUP_RETRY_DELAY_MS = 1_500;
+
+const DEFAULT_CACHE_TTLS: CacheTtlConfig = {
+  search: 180_000,
+  categories: 600_000,
+  topSavings: 180_000,
+  barcode: 180_000,
+  compare: 180_000,
+  productUrls: 300_000,
+  analysis: 1_800_000,
+  fuel: 600_000,
+  mobileOperators: 1_800_000,
+  branches: 900_000,
+};
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function buildSearchQuery(params: GamigeSearchParams): URLSearchParams {
+  const query = new URLSearchParams();
+  if (params.q !== undefined && params.q.trim() !== "") {
+    query.set("q", params.q.trim());
+  }
+  if (params.storeType !== undefined && params.storeType.trim() !== "") {
+    query.set("storeType", params.storeType.trim());
+  }
+  if (params.category !== undefined && params.category.trim() !== "") {
+    query.set("category", params.category.trim());
+  }
+  if (params.store !== undefined && params.store.trim() !== "") {
+    query.set("store", params.store.trim());
+  }
+  if (params.sort !== undefined && params.sort !== "popular") {
+    query.set("sort", params.sort);
+  }
+  if (params.allStores === true) {
+    query.set("allStores", "true");
+  }
+  if (params.page !== undefined) {
+    query.set("page", String(params.page));
+  }
+  if (params.limit !== undefined) {
+    query.set("limit", String(params.limit));
+  }
+  if (params.lang !== undefined) {
+    query.set("lang", params.lang);
+  }
+  return query;
+}
+
+export class GamigeApiClient {
+  readonly baseUrl: string;
+  private readonly userAgent: string;
+  private readonly timeoutMs: number;
+  private readonly cache: CacheStore;
+  private readonly ttls: CacheTtlConfig;
+  private readonly fuelWarmupMaxRetries: number;
+  private readonly fuelWarmupRetryDelayMs: number;
+  private readonly fetchFn: typeof fetch;
+  private readonly sleepFn: (ms: number) => Promise<void>;
+
+  constructor(options: GamigeClientOptions = {}) {
+    this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+    this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.cache = options.cache ?? new InMemoryCacheStore();
+    this.ttls = { ...DEFAULT_CACHE_TTLS, ...options.cacheTtls };
+    this.fuelWarmupMaxRetries =
+      options.fuelWarmupMaxRetries ?? DEFAULT_FUEL_WARMUP_MAX_RETRIES;
+    this.fuelWarmupRetryDelayMs =
+      options.fuelWarmupRetryDelayMs ?? DEFAULT_FUEL_WARMUP_RETRY_DELAY_MS;
+    this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis);
+    this.sleepFn = options.sleepFn ?? defaultSleep;
+  }
+
+  private async fetchRaw(path: string, query?: URLSearchParams): Promise<Response> {
+    const queryStr = query && [...query.keys()].length > 0 ? `?${query.toString()}` : "";
+    const url = `${this.baseUrl}${path}${queryStr}`;
+
+    try {
+      return await this.fetchFn(url, {
+        method: "GET",
+        headers: {
+          "User-Agent": this.userAgent,
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        (error.name === "TimeoutError" || error.name === "AbortError")
+      ) {
+        throw new GamigeTimeoutError(url, this.timeoutMs);
+      }
+      throw error;
+    }
+  }
+
+  private async fetchJson<T>(path: string, query?: URLSearchParams): Promise<T> {
+    const queryStr = query && [...query.keys()].length > 0 ? `?${query.toString()}` : "";
+    const url = `${this.baseUrl}${path}${queryStr}`;
+    const response = await this.fetchRaw(path, query);
+
+    if (!response.ok) {
+      const bodyText = await response.text().catch(() => "");
+      const snippet = bodyText.slice(0, 300);
+      if (response.status === 429) {
+        const retryHeader = response.headers.get("retry-after");
+        const retryAfter = retryHeader ? Number.parseInt(retryHeader, 10) : undefined;
+        throw new GamigeRateLimitError(
+          url,
+          retryAfter !== undefined && Number.isFinite(retryAfter) ? retryAfter : undefined,
+          snippet,
+        );
+      }
+      throw new GamigeApiError(
+        `Gamige API request failed with HTTP ${response.status} for ${path}`,
+        response.status,
+        url,
+        snippet,
+      );
+    }
+
+    return (await response.json()) as T;
+  }
+
+  private async withCache<T>(
+    cacheKey: string,
+    ttlMs: number,
+    fetcher: () => Promise<T>,
+  ): Promise<T> {
+    const cached = await this.cache.get<T>(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const fresh = await fetcher();
+    await this.cache.set(cacheKey, fresh, ttlMs);
+    return fresh;
+  }
+
+  async search(params: GamigeSearchParams = {}): Promise<GamigeSearchResponse> {
+    const query = buildSearchQuery(params);
+    const cacheKey = `search:${query.toString()}`;
+    return this.withCache(cacheKey, this.ttls.search, () =>
+      this.fetchJson<GamigeSearchResponse>("/api/search", query),
+    );
+  }
+
+  async getCategoryCounts(storeType?: string): Promise<GamigeCategoryCountsResponse> {
+    const query = new URLSearchParams();
+    const normalized = storeType?.trim();
+    if (normalized) {
+      query.set("storeType", normalized);
+    }
+    const cacheKey = `categories:${normalized || "default"}`;
+    return this.withCache(cacheKey, this.ttls.categories, () =>
+      this.fetchJson<GamigeCategoryCountsResponse>("/api/search/category-counts", query),
+    );
+  }
+
+  async getTopSavings(lang: GamigeLang = "ka"): Promise<GamigeTopSavingsResponse> {
+    const query = new URLSearchParams({ lang });
+    const cacheKey = `top-savings:${lang}`;
+    return this.withCache(cacheKey, this.ttls.topSavings, () =>
+      this.fetchJson<GamigeTopSavingsResponse>("/api/search/top-savings", query),
+    );
+  }
+
+  async lookupBarcode(code: string): Promise<GamigeBarcodeResponse> {
+    const trimmed = code.trim();
+    const cacheKey = `barcode:${trimmed}`;
+    return this.withCache(cacheKey, this.ttls.barcode, async () => {
+      try {
+        return await this.fetchJson<GamigeBarcodeResponse>(
+          `/api/search/barcode/${encodeURIComponent(trimmed)}`,
+        );
+      } catch (error) {
+        if (error instanceof GamigeApiError && error.status === 404) {
+          return { product: null };
+        }
+        throw error;
+      }
+    });
+  }
+
+  async compareProduct(
+    id: string,
+    lang: GamigeLang = "ka",
+  ): Promise<GamigeCompareResponse> {
+    const trimmed = id.trim();
+    const query = new URLSearchParams({ lang });
+    const cacheKey = `compare:${trimmed}:${lang}`;
+    return this.withCache(cacheKey, this.ttls.compare, () =>
+      this.fetchJson<GamigeCompareResponse>(
+        `/api/compare/${encodeURIComponent(trimmed)}`,
+        query,
+      ),
+    );
+  }
+
+  async getProductUrls(id: string): Promise<GamigeProductUrlsResponse> {
+    const trimmed = id.trim();
+    const cacheKey = `product-urls:${trimmed}`;
+    return this.withCache(cacheKey, this.ttls.productUrls, () =>
+      this.fetchJson<GamigeProductUrlsResponse>(
+        `/api/product/${encodeURIComponent(trimmed)}/urls`,
+      ),
+    );
+  }
+
+  /**
+   * Non-throwing variant of getProductUrls: returns [] when ID is negative or endpoint returns 404/error.
+   */
+  async getProductUrlsSafe(id: string): Promise<GamigeProductUrlEntry[]> {
+    const numericId = Number(id);
+    if (Number.isFinite(numericId) && numericId < 0) {
+      return [];
+    }
+    try {
+      const response = await this.getProductUrls(id);
+      return Array.isArray(response.urls) ? response.urls : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async getProductAnalysis(barcode: string): Promise<NormalizedNutritionAnalysis> {
+    const trimmed = barcode.trim();
+    const cacheKey = `analysis:barcode:${trimmed}`;
+    const cached = await this.cache.get<NormalizedNutritionAnalysis>(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const result = await this.fetchAnalysisSafe(
+      `/api/analysis/product/${encodeURIComponent(trimmed)}`,
+      { barcode: trimmed, source: "barcode" },
+    );
+
+    if (result.found) {
+      await this.cache.set(cacheKey, result, this.ttls.analysis);
+    }
+    return result;
+  }
+
+  async getAnalysisByName(name: string): Promise<NormalizedNutritionAnalysis> {
+    const trimmed = name.trim();
+    const cacheKey = `analysis:name:${trimmed.toLowerCase()}`;
+    const cached = await this.cache.get<NormalizedNutritionAnalysis>(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const result = await this.fetchAnalysisSafe(
+      `/api/analysis/by-name/${encodeURIComponent(trimmed)}`,
+      { name: trimmed, source: "name" },
+    );
+
+    if (result.found) {
+      await this.cache.set(cacheKey, result, this.ttls.analysis);
+    }
+    return result;
+  }
+
+  private async fetchAnalysisSafe(
+    path: string,
+    meta: { barcode?: string; name?: string; source: "barcode" | "name" },
+  ): Promise<NormalizedNutritionAnalysis> {
+    try {
+      const response = await this.fetchRaw(path);
+      if (!response.ok) {
+        return emptyNutritionAnalysis({
+          barcode: meta.barcode ?? null,
+          name: meta.name ?? null,
+          source: meta.source,
+          reason: `Analysis unavailable (HTTP ${response.status})`,
+        });
+      }
+
+      const text = await response.text();
+      if (!text.trim()) {
+        return emptyNutritionAnalysis({
+          barcode: meta.barcode ?? null,
+          name: meta.name ?? null,
+          source: meta.source,
+          reason: "Empty analysis response",
+        });
+      }
+
+      let parsed: GamigeRawAnalysisResponse;
+      try {
+        parsed = JSON.parse(text) as GamigeRawAnalysisResponse;
+      } catch {
+        return emptyNutritionAnalysis({
+          barcode: meta.barcode ?? null,
+          name: meta.name ?? null,
+          source: meta.source,
+          reason: "Malformed analysis response",
+        });
+      }
+
+      return normalizeNutritionAnalysis(parsed, {
+        barcode: meta.barcode ?? null,
+        name: meta.name ?? null,
+        source: meta.source,
+      });
+    } catch {
+      return emptyNutritionAnalysis({
+        barcode: meta.barcode ?? null,
+        name: meta.name ?? null,
+        source: meta.source,
+        reason: "Analysis request failed",
+      });
+    }
+  }
+
+  async getFuelPrices(): Promise<GamigeFuelResponse> {
+    const cacheKey = "fuel:all";
+    const cached = await this.cache.get<GamigeFuelResponse>(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    let lastResponse: GamigeFuelResponse = { prices: [], warming_up: true };
+
+    for (let attempt = 0; attempt <= this.fuelWarmupMaxRetries; attempt += 1) {
+      const response = await this.fetchJson<GamigeFuelResponse>("/api/fuel");
+      lastResponse = response;
+
+      if (response.warming_up !== true) {
+        if (Array.isArray(response.prices) && response.prices.length > 0) {
+          await this.cache.set(cacheKey, response, this.ttls.fuel);
+        }
+        return response;
+      }
+
+      if (attempt < this.fuelWarmupMaxRetries) {
+        await this.sleepFn(this.fuelWarmupRetryDelayMs);
+      }
+    }
+
+    return lastResponse;
+  }
+
+  async getMobileOperators(): Promise<GamigeMobileOperatorsResponse> {
+    const cacheKey = "mobile-operators:all";
+    return this.withCache(cacheKey, this.ttls.mobileOperators, () =>
+      this.fetchJson<GamigeMobileOperatorsResponse>("/api/mobile-operators"),
+    );
+  }
+
+  async getStoreBranches(
+    params: GamigeBranchesParams,
+  ): Promise<GamigeBranchesResponse> {
+    const query = new URLSearchParams({
+      lat: String(params.lat),
+      lng: String(params.lng),
+    });
+    if (params.store !== undefined && params.store.trim() !== "") {
+      query.set("store", params.store.trim());
+    }
+    if (params.limit !== undefined) {
+      query.set("limit", String(params.limit));
+    }
+    if (params.kind !== undefined) {
+      query.set("kind", params.kind);
+    }
+
+    const roundedLat = params.lat.toFixed(4);
+    const roundedLng = params.lng.toFixed(4);
+    const cacheKey = `branches:${roundedLat}:${roundedLng}:${params.store?.trim().toLowerCase() ?? ""}:${params.kind ?? ""}:${params.limit ?? ""}`;
+
+    return this.withCache(cacheKey, this.ttls.branches, () =>
+      this.fetchJson<GamigeBranchesResponse>("/api/stores/branches", query),
+    );
+  }
+}

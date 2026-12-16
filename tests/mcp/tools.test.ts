@@ -1,0 +1,420 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { NoopCacheStore } from "../../src/cache/cache-store.js";
+import { GamigeApiClient } from "../../src/client/gamige-client.js";
+import { createGamigeMcpServer } from "../../src/mcp/server.js";
+
+function jsonResp(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function parseToolJson(result: Awaited<ReturnType<Client["callTool"]>>): Record<string, unknown> {
+  const content = result.content as Array<{ type: string; text?: string }>;
+  const first = content[0];
+  if (!first || first.type !== "text" || !first.text) {
+    throw new Error("Expected text content from MCP tool");
+  }
+  return JSON.parse(first.text) as Record<string, unknown>;
+}
+
+describe("Gamige MCP tools (InMemoryTransport)", () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop()!;
+      await fn();
+    }
+  });
+
+  async function setup(fetchImpl: typeof fetch) {
+    const apiClient = new GamigeApiClient({
+      cache: new NoopCacheStore(),
+      fetchFn: fetchImpl,
+      sleepFn: async () => {},
+      fuelWarmupMaxRetries: 2,
+      fuelWarmupRetryDelayMs: 0,
+    });
+    const mcpServer = createGamigeMcpServer(apiClient);
+    const mcpClient = new Client({ name: "test-client", version: "1.0.0" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+
+    await Promise.all([
+      mcpServer.connect(serverTransport),
+      mcpClient.connect(clientTransport),
+    ]);
+
+    cleanups.push(async () => {
+      await mcpClient.close();
+      await mcpServer.close();
+    });
+
+    return { mcpClient, apiClient };
+  }
+
+  it("lists all 9 tools and instructs calling get_categories in search_products description", async () => {
+    const { mcpClient } = await setup(vi.fn<typeof fetch>());
+    const { tools } = await mcpClient.listTools();
+
+    const names = tools.map((t) => t.name).sort();
+    expect(names).toEqual([
+      "compare_product_prices",
+      "find_nearest_branches",
+      "get_categories",
+      "get_fuel_prices",
+      "get_mobile_tariffs",
+      "get_product_nutrition",
+      "get_top_discounts",
+      "lookup_barcode",
+      "search_products",
+    ]);
+
+    const searchTool = tools.find((t) => t.name === "search_products");
+    expect(searchTool?.description).toContain("get_categories");
+    expect(searchTool?.description).toContain("grocery");
+  });
+
+  it("handles search_products with sorted prices, cheapest store, and discounts", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "11338644",
+            name: "ETA Milk Frother",
+            size: "",
+            category: "სხვა",
+            prices: { EE: 39.99, Kontakt: 29.99 },
+            oldPrices: { Kontakt: 49.99 },
+            slug: "eta-milk-frother-11338644",
+            storeType: "electronics",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 10,
+      }),
+    );
+
+    const { mcpClient } = await setup(fetchMock);
+    const res = await mcpClient.callTool({
+      name: "search_products",
+      arguments: { q: "milk", store_type: "electronics", sort: "price_asc", limit: 10 },
+    });
+
+    expect(res.isError).not.toBe(true);
+    const data = parseToolJson(res);
+    const results = data.results as Array<Record<string, unknown>>;
+    expect(results).toHaveLength(1);
+    expect(results[0]?.cheapestStore).toEqual({ store: "Kontakt", price: 29.99 });
+    expect(results[0]?.gamigeUrl).toBe("https://gamige.com/p/eta-milk-frother-11338644");
+  });
+
+  it("handles compare_product_prices with URLs and tolerates /urls 404", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/compare/7541")) {
+        return jsonResp({
+          product: {
+            id: "7541",
+            name: "BASSO Olive Oil 500ml",
+            prices: { Agrohub: 12.95, Goodwill: 26.25 },
+            oldPrices: { Agrohub: 21.95 },
+            slug: "basso-7541",
+            storeType: "grocery",
+          },
+          bestPrice: { store: "Agrohub", price: 12.95 },
+          stores: [
+            { store: "Agrohub", price: 12.95, delta: 0, inStock: true, oldPrice: 21.95 },
+            { store: "Goodwill", price: 26.25, delta: 13.3, inStock: true, oldPrice: null },
+          ],
+        });
+      }
+      if (url.includes("/api/product/7541/urls")) {
+        return jsonResp({
+          urls: [{ store: "Goodwill", url: "https://goodwill.ge/ka/products/8419", price: 26.25, trade_in_price: null }],
+        });
+      }
+      if (url.includes("/api/compare/999")) {
+        return jsonResp({
+          product: { id: "999", name: "Item Without URLs", prices: { SPAR: 5 }, storeType: "grocery" },
+          bestPrice: { store: "SPAR", price: 5 },
+          stores: [{ store: "SPAR", price: 5, delta: 0, inStock: true, oldPrice: null }],
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const { mcpClient } = await setup(fetchMock);
+
+    const res1 = await mcpClient.callTool({
+      name: "compare_product_prices",
+      arguments: { product_id: "7541" },
+    });
+    const data1 = parseToolJson(res1);
+    const stores1 = data1.stores as Array<Record<string, unknown>>;
+    expect(stores1[0]).toMatchObject({ store: "Agrohub", price: 12.95, url: null });
+    expect(stores1[1]).toMatchObject({
+      store: "Goodwill",
+      price: 26.25,
+      url: "https://goodwill.ge/ka/products/8419",
+    });
+
+    const res2 = await mcpClient.callTool({
+      name: "compare_product_prices",
+      arguments: { product_id: "999" },
+    });
+    expect(res2.isError).not.toBe(true);
+    const data2 = parseToolJson(res2);
+    expect((data2.stores as Array<Record<string, unknown>>)[0]?.url).toBeNull();
+  });
+
+  it("handles lookup_barcode (not found, found with nutrition + name fallback)", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/search/barcode/0000")) {
+        return jsonResp({ product: null });
+      }
+      if (url.includes("/api/search/barcode/8004123002752")) {
+        return jsonResp({
+          product: {
+            id: "7541",
+            name: "BASSO Olive Oil",
+            prices: { Agrohub: 12.95, Carrefour: 19.95 },
+            barcode: "8004123002752",
+            slug: "basso-7541",
+            storeType: "grocery",
+          },
+        });
+      }
+      if (url.includes("/api/compare/7541")) {
+        return jsonResp({
+          product: {
+            id: "7541",
+            name: "BASSO Olive Oil",
+            prices: { Agrohub: 12.95, Carrefour: 19.95 },
+            barcode: "8004123002752",
+          },
+          bestPrice: { store: "Agrohub", price: 12.95 },
+          stores: [
+            { store: "Agrohub", price: 12.95, delta: 0, inStock: true, oldPrice: null },
+            { store: "Carrefour", price: 19.95, delta: 7, inStock: true, oldPrice: null },
+          ],
+        });
+      }
+      if (url.includes("/api/product/7541/urls")) {
+        return jsonResp({ urls: [] });
+      }
+      if (url.includes("/api/analysis/product/8004123002752")) {
+        return new Response("Not found", { status: 404 });
+      }
+      if (url.includes("/api/analysis/by-name/")) {
+        return jsonResp({
+          found: true,
+          name: "BASSO Olive Oil",
+          nutrition: { calories: 824, fat: 91.6 },
+          nutriscore: "b",
+          yukaScore: 70,
+          nameBasedAnalysis: true,
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const { mcpClient } = await setup(fetchMock);
+
+    const missing = parseToolJson(
+      await mcpClient.callTool({ name: "lookup_barcode", arguments: { barcode: "0000" } }),
+    );
+    expect(missing.found).toBe(false);
+    expect(missing.product).toBeNull();
+
+    const found = parseToolJson(
+      await mcpClient.callTool({
+        name: "lookup_barcode",
+        arguments: { barcode: "8004123002752", include_nutrition: true },
+      }),
+    );
+    expect(found.found).toBe(true);
+    expect((found.nutrition as Record<string, unknown>).found).toBe(true);
+    expect((found.nutrition as Record<string, unknown>).source).toBe("name");
+  });
+
+  it("handles get_top_discounts and get_categories", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/search/top-savings")) {
+        return jsonResp({
+          results: [
+            {
+              id: "1",
+              name: "Olive Oil",
+              prices: { Agrohub: 12.95, Goodwill: 26.25 },
+              oldPrices: { Agrohub: 21.95 },
+              slug: "oil-1",
+            },
+            {
+              id: "2",
+              name: "Butter",
+              prices: { Carrefour: 8.99, Agrohub: 16.95 },
+              oldPrices: { Carrefour: 15.95 },
+              slug: "butter-2",
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/search/category-counts")) {
+        return jsonResp({
+          counts: { ყველა: 500, ტელეფონები: 200, ლეპტოპები: 100 },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const { mcpClient } = await setup(fetchMock);
+
+    const discounts = parseToolJson(
+      await mcpClient.callTool({ name: "get_top_discounts", arguments: { limit: 1 } }),
+    );
+    expect(discounts.count).toBe(1);
+
+    const cats = parseToolJson(
+      await mcpClient.callTool({
+        name: "get_categories",
+        arguments: { store_type: "electronics" },
+      }),
+    );
+    expect(cats.totalProducts).toBe(500);
+    expect((cats.categories as Array<Record<string, unknown>>)[0]?.key).toBe("ტელეფონები");
+  });
+
+  it("handles get_product_nutrition fallback, 403 null response, and missing args error", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/analysis/product/123")) {
+        return new Response("Forbidden", { status: 403 });
+      }
+      if (url.includes("/api/analysis/by-name/President")) {
+        return jsonResp({
+          found: true,
+          name: "President",
+          nutrition: {},
+          aiAnalysis: "Butter analysis",
+          nameBasedAnalysis: true,
+        });
+      }
+      return new Response("Unauthorized", { status: 401 });
+    });
+
+    const { mcpClient } = await setup(fetchMock);
+
+    const missingArgs = await mcpClient.callTool({
+      name: "get_product_nutrition",
+      arguments: {},
+    });
+    expect(missingArgs.isError).toBe(true);
+
+    const fallbackOk = parseToolJson(
+      await mcpClient.callTool({
+        name: "get_product_nutrition",
+        arguments: { barcode: "123", name: "President" },
+      }),
+    );
+    expect(fallbackOk.found).toBe(true);
+    expect(fallbackOk.source).toBe("name");
+    expect(fallbackOk.nutrition).toBeNull();
+
+    const forbidden = await mcpClient.callTool({
+      name: "get_product_nutrition",
+      arguments: { barcode: "123" },
+    });
+    expect(forbidden.isError).not.toBe(true);
+    const forbiddenData = parseToolJson(forbidden);
+    expect(forbiddenData.found).toBe(false);
+    expect(forbiddenData.nutrition).toBeNull();
+    expect(forbiddenData.ingredients).toBeNull();
+  });
+
+  it("handles get_fuel_prices, get_mobile_tariffs, and find_nearest_branches", async () => {
+    let fuelCalls = 0;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/fuel")) {
+        fuelCalls += 1;
+        if (fuelCalls === 1) {
+          return jsonResp({ warming_up: true, prices: [] });
+        }
+        return jsonResp({
+          warming_up: false,
+          cached_at: "2026-12-16T14:48:44.839Z",
+          stale: false,
+          prices: [
+            { company: "Wissol", fuel_type: "პრემიუმი", grade: "RON 95", price: 4.19, original_name: "ეკო პრემიუმი" },
+            { company: "Portal", fuel_type: "პრემიუმი", grade: "RON 96", price: 3.94, original_name: "PREMIUM" },
+          ],
+        });
+      }
+      if (url.includes("/api/mobile-operators")) {
+        return jsonResp({
+          generated_for: "2026-06-17",
+          operators: ["Magti", "Silknet", "Cellfie"],
+          cards: [
+            {
+              category: "ინტერნეტი",
+              title: "4-7GB · 30 დღე",
+              validity: 30,
+              n: 2,
+              ops: [
+                { operator: "Silknet", name: "5,000 MB", price: 7, spec: "5GB", best: true },
+                { operator: "Magti", name: "5 000 MB", price: 12, spec: "5GB", best: false },
+              ],
+            },
+          ],
+        });
+      }
+      if (url.includes("/api/stores/branches")) {
+        expect(url).toContain("kind=fuel");
+        return jsonResp({
+          branches: [
+            {
+              store: "Wissol",
+              name: "Wissol",
+              lat: 41.6989,
+              lng: 44.8087,
+              address: "ხეთაგუროვის N40",
+              kind: "fuel",
+              fuels: [],
+              distanceKm: 2.35,
+            },
+          ],
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+
+    const { mcpClient } = await setup(fetchMock);
+
+    const fuel = parseToolJson(
+      await mcpClient.callTool({ name: "get_fuel_prices", arguments: { fuel_type: "პრემიუმი" } }),
+    );
+    expect(fuel.count).toBe(2);
+    expect((fuel.cheapest as Record<string, unknown>).company).toBe("Portal");
+
+    const mobile = parseToolJson(
+      await mcpClient.callTool({ name: "get_mobile_tariffs", arguments: { operator: "Silknet" } }),
+    );
+    expect(mobile.count).toBe(1);
+
+    const branches = parseToolJson(
+      await mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, kind: "fuel", limit: 5 },
+      }),
+    );
+    expect(branches.count).toBe(1);
+    expect((branches.branches as Array<Record<string, unknown>>)[0]?.store).toBe("Wissol");
+  });
+});

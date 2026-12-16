@@ -1,0 +1,244 @@
+import { describe, expect, it, vi } from "vitest";
+import { InMemoryCacheStore } from "../../src/cache/memory-cache.js";
+import {
+  GamigeApiError,
+  GamigeRateLimitError,
+  GamigeTimeoutError,
+} from "../../src/client/errors.js";
+import { GamigeApiClient } from "../../src/client/gamige-client.js";
+
+function jsonResponse(body: unknown, status = 200, headers?: Record<string, string>): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
+}
+
+describe("GamigeApiClient", () => {
+  it("sends identifiable User-Agent and Accept: application/json headers", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({ results: [], total: 0, page: 1, limit: 10 }),
+    );
+
+    const client = new GamigeApiClient({
+      baseUrl: "https://gamige.com/",
+      userAgent: "gamige-mcp-test/1.0",
+      fetchFn: fetchMock,
+    });
+
+    await client.search({
+      q: "milk",
+      storeType: "grocery",
+      category: "dairy",
+      store: "Carrefour",
+      sort: "price_asc",
+      allStores: true,
+      page: 2,
+      limit: 5,
+      lang: "en",
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    const parsedUrl = new URL(String(url));
+    expect(parsedUrl.origin).toBe("https://gamige.com");
+    expect(parsedUrl.pathname).toBe("/api/search");
+    expect(parsedUrl.searchParams.get("q")).toBe("milk");
+    expect(parsedUrl.searchParams.get("storeType")).toBe("grocery");
+    expect(parsedUrl.searchParams.get("category")).toBe("dairy");
+    expect(parsedUrl.searchParams.get("store")).toBe("Carrefour");
+    expect(parsedUrl.searchParams.get("sort")).toBe("price_asc");
+    expect(parsedUrl.searchParams.get("allStores")).toBe("true");
+    expect(parsedUrl.searchParams.get("page")).toBe("2");
+    expect(parsedUrl.searchParams.get("limit")).toBe("5");
+    expect(parsedUrl.searchParams.get("lang")).toBe("en");
+
+    const headers = init?.headers as Record<string, string>;
+    expect(headers["User-Agent"]).toBe("gamige-mcp-test/1.0");
+    expect(headers.Accept).toBe("application/json");
+  });
+
+  it("caches responses and avoids duplicate upstream calls", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({ counts: { ყველა: 100, dairy: 20 } }),
+    );
+    const cache = new InMemoryCacheStore({ defaultTtlMs: 60_000 });
+    const client = new GamigeApiClient({ cache, fetchFn: fetchMock });
+
+    const first = await client.getCategoryCounts("grocery");
+    const second = await client.getCategoryCounts("grocery");
+
+    expect(first).toEqual(second);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("rounds lat/lng in branch cache keys so tiny GPS jitter hits cache", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({ branches: [] }),
+    );
+    const client = new GamigeApiClient({ fetchFn: fetchMock });
+
+    await client.getStoreBranches({ lat: 41.71511, lng: 44.82711, limit: 5 });
+    await client.getStoreBranches({ lat: 41.71514, lng: 44.82714, limit: 5 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries /api/fuel when warming_up is true and caches once ready", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ warming_up: true, prices: [] }))
+      .mockResolvedValueOnce(jsonResponse({ warming_up: true, prices: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          warming_up: false,
+          cached_at: "2026-12-16T14:48:44.839Z",
+          stale: false,
+          prices: [
+            {
+              company: "Lukoil",
+              fuel_type: "პრემიუმი",
+              grade: "RON 95",
+              price: 4.12,
+              original_name: "Premium Avangard",
+            },
+          ],
+        }),
+      );
+
+    const sleepMock = vi.fn<(ms: number) => Promise<void>>().mockResolvedValue();
+
+    const client = new GamigeApiClient({
+      fetchFn: fetchMock,
+      sleepFn: sleepMock,
+      fuelWarmupMaxRetries: 3,
+      fuelWarmupRetryDelayMs: 500,
+    });
+
+    const result = await client.getFuelPrices();
+    expect(result.warming_up).toBe(false);
+    expect(result.prices).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(sleepMock).toHaveBeenCalledTimes(2);
+    expect(sleepMock).toHaveBeenCalledWith(500);
+
+    // Subsequent call should be served from cache
+    const cached = await client.getFuelPrices();
+    expect(cached.prices).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("returns warming_up response without caching when retries are exhausted", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () =>
+        jsonResponse({ warming_up: true, prices: [] }),
+      );
+    const sleepMock = vi.fn<(ms: number) => Promise<void>>().mockResolvedValue();
+
+    const client = new GamigeApiClient({
+      fetchFn: fetchMock,
+      sleepFn: sleepMock,
+      fuelWarmupMaxRetries: 2,
+      fuelWarmupRetryDelayMs: 100,
+    });
+
+    const first = await client.getFuelPrices();
+    expect(first.warming_up).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(3); // 1 initial + 2 retries
+
+    // Because warming_up response is not cached, another call hits fetch again
+    await client.getFuelPrices();
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it.each([401, 403, 404, 500])(
+    "returns clean null nutrition structure on /api/analysis/* HTTP %i without throwing",
+    async (status) => {
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(new Response("error", { status }));
+
+      const client = new GamigeApiClient({ fetchFn: fetchMock });
+      const result = await client.getProductAnalysis("8004123002752");
+
+      expect(result.found).toBe(false);
+      expect(result.barcode).toBe("8004123002752");
+      expect(result.nutrition).toBeNull();
+      expect(result.nutriscore).toBeNull();
+      expect(result.nova).toBeNull();
+      expect(result.yukaScore).toBeNull();
+      expect(result.healthScore).toBeNull();
+      expect(result.verdict).toBeNull();
+      expect(result.ingredients).toBeNull();
+      expect(result.allergens).toEqual([]);
+      expect(result.reason).toContain(`HTTP ${status}`);
+    },
+  );
+
+  it("handles empty body and found:false on /api/analysis/by-name/* gracefully", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("", { status: 200 }))
+      .mockResolvedValueOnce(jsonResponse({ found: false }));
+
+    const client = new GamigeApiClient({ fetchFn: fetchMock });
+
+    const empty = await client.getAnalysisByName("Unknown");
+    expect(empty.found).toBe(false);
+    expect(empty.nutrition).toBeNull();
+    expect(empty.reason).toBe("Empty analysis response");
+
+    const notFound = await client.getAnalysisByName("Missing");
+    expect(notFound.found).toBe(false);
+    expect(notFound.nutrition).toBeNull();
+  });
+
+  it("handles /api/search/barcode/{code} returning null product or 404", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ product: null }))
+      .mockResolvedValueOnce(new Response("Not found", { status: 404 }));
+
+    const client = new GamigeApiClient({ fetchFn: fetchMock });
+
+    expect(await client.lookupBarcode("0000000000000")).toEqual({ product: null });
+    expect(await client.lookupBarcode("1111111111111")).toEqual({ product: null });
+  });
+
+  it("returns [] from getProductUrlsSafe on negative ID or upstream error", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("Not Found", { status: 404 }));
+
+    const client = new GamigeApiClient({ fetchFn: fetchMock });
+
+    expect(await client.getProductUrlsSafe("-5")).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    expect(await client.getProductUrlsSafe("999999")).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws typed errors for 429, 500, and timeout", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response("Too many requests", {
+          status: 429,
+          headers: { "retry-after": "30" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("Internal error", { status: 500 }))
+      .mockRejectedValueOnce(Object.assign(new Error("aborted"), { name: "TimeoutError" }));
+
+    const client = new GamigeApiClient({ fetchFn: fetchMock, timeoutMs: 2500 });
+
+    await expect(client.getTopSavings("ka")).rejects.toSatisfy((err: unknown) => {
+      return err instanceof GamigeRateLimitError && err.status === 429 && err.retryAfterSeconds === 30;
+    });
+
+    await expect(client.getTopSavings("en")).rejects.toBeInstanceOf(GamigeApiError);
+    await expect(client.getTopSavings("ru")).rejects.toBeInstanceOf(GamigeTimeoutError);
+  });
+});

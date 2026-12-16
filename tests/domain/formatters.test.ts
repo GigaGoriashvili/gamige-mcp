@@ -1,0 +1,229 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildGamigeProductUrl,
+  formatBranches,
+  formatCategories,
+  formatCompareResult,
+  formatFuelPrices,
+  formatMobileTariffs,
+  formatProduct,
+  normalizeNutritionAnalysis,
+} from "../../src/domain/formatters.js";
+
+describe("formatters", () => {
+  it("builds gamige.com product URLs using /p/{slug} with /?p={id} fallback", () => {
+    expect(
+      buildGamigeProductUrl("https://gamige.com/", {
+        id: "7541",
+        slug: "basso-olive-oil-7541",
+      }),
+    ).toBe("https://gamige.com/p/basso-olive-oil-7541");
+
+    expect(
+      buildGamigeProductUrl("https://gamige.com", {
+        id: "7541",
+      }),
+    ).toBe("https://gamige.com/?p=7541");
+  });
+
+  it("formats products with sorted prices, cheapest store, spread, and discounts", () => {
+    const formatted = formatProduct(
+      {
+        id: "7541",
+        name: "BASSO Olive Oil 500ml",
+        size: "500ml",
+        category: "სურსათი",
+        prices: { Goodwill: 26.25, Agrohub: 12.95, Carrefour: 19.95 },
+        oldPrices: { Agrohub: 21.95 },
+        barcode: "8004123002752",
+        slug: "basso-7541",
+        storeType: "grocery",
+        priceTrend: "up",
+      },
+      "https://gamige.com",
+    );
+
+    expect(formatted.cheapestStore).toEqual({ store: "Agrohub", price: 12.95 });
+    expect(formatted.highestPrice).toEqual({ store: "Goodwill", price: 26.25 });
+    expect(formatted.storeSpread).toEqual({ amount: 13.3, percent: 50.67 });
+    expect(formatted.bestDiscount).toEqual({
+      store: "Agrohub",
+      price: 12.95,
+      oldPrice: 21.95,
+      discountAmount: 9,
+      discountPercent: 41,
+    });
+    expect(formatted.prices.map((p) => p.store)).toEqual([
+      "Agrohub",
+      "Carrefour",
+      "Goodwill",
+    ]);
+    expect(formatted.prices[1]?.deltaFromCheapest).toBe(7);
+    expect(formatted.gamigeUrl).toBe("https://gamige.com/p/basso-7541");
+  });
+
+  it("merges direct store URLs case-insensitively in formatCompareResult", () => {
+    const result = formatCompareResult(
+      {
+        product: {
+          id: "11338644",
+          name: "ETA Milk Frother",
+          prices: { Kontakt: 29.99, EE: 39.99 },
+          oldPrices: { Kontakt: 49.99 },
+          slug: "eta-11338644",
+          storeType: "electronics",
+        },
+        bestPrice: { store: "Kontakt", price: 29.99 },
+        stores: [
+          { store: "EE", price: 39.99, delta: 10, inStock: true, oldPrice: null },
+          { store: "Kontakt", price: 29.99, delta: 0, inStock: true, oldPrice: 49.99 },
+        ],
+      },
+      [
+        {
+          store: "kontakt",
+          url: "https://kontakt.ge/eta",
+          price: 29.99,
+          trade_in_price: 25.0,
+        },
+      ],
+      "https://gamige.com",
+    );
+
+    expect(result.stores[0]).toMatchObject({
+      store: "Kontakt",
+      price: 29.99,
+      oldPrice: 49.99,
+      discountAmount: 20,
+      discountPercent: 40.01,
+      url: "https://kontakt.ge/eta",
+      tradeInPrice: 25,
+    });
+    expect(result.stores[1]?.url).toBeNull();
+    expect(result.priceSpread).toEqual({
+      minPrice: 29.99,
+      maxPrice: 39.99,
+      savingsAmount: 10,
+      savingsPercent: 25.01,
+    });
+  });
+
+  it("normalizes empty nutrition object to null", () => {
+    const normalized = normalizeNutritionAnalysis(
+      {
+        found: true,
+        name: "President",
+        nutrition: {},
+        aiAnalysis: "General summary",
+        nameBasedAnalysis: true,
+      },
+      { name: "President", source: "name" },
+    );
+
+    expect(normalized.found).toBe(true);
+    expect(normalized.nutrition).toBeNull();
+    expect(normalized.aiAnalysis).toBe("General summary");
+    expect(normalized.nameBasedAnalysis).toBe(true);
+  });
+
+  it("filters and sorts fuel prices ascending and builds cheapestByFuelType", () => {
+    const formatted = formatFuelPrices(
+      {
+        cached_at: "2026-12-16T14:48:44.839Z",
+        stale: false,
+        prices: [
+          {
+            company: "Wissol",
+            fuel_type: "პრემიუმი",
+            grade: "RON 95",
+            price: 4.19,
+            original_name: "ეკო პრემიუმი",
+            self_service_price: 4.09,
+          },
+          {
+            company: "Lukoil",
+            fuel_type: "პრემიუმი",
+            grade: "RON 95",
+            price: 4.12,
+            original_name: "Premium Avangard",
+          },
+          {
+            company: "SOCAR",
+            fuel_type: "LPG",
+            grade: "LPG",
+            price: 2.09,
+            original_name: "თხევადი აირი",
+          },
+        ],
+      },
+      { fuelType: "RON 95" },
+    );
+
+    expect(formatted.count).toBe(2);
+    expect(formatted.cheapest?.company).toBe("Lukoil");
+    expect(formatted.prices.map((p) => p.company)).toEqual(["Lukoil", "Wissol"]);
+    expect(formatted.cheapestByFuelType["პრემიუმი"]?.price).toBe(4.12);
+  });
+
+  it("filters mobile tariffs by operator, category, validity, and maxPrice", () => {
+    const result = formatMobileTariffs(
+      {
+        generated_for: "2026-06-17",
+        operators: ["Magti", "Silknet", "Cellfie"],
+        cards: [
+          {
+            category: "ინტერნეტი",
+            title: "4-7GB · 30 დღე",
+            validity: 30,
+            n: 3,
+            ops: [
+              { operator: "Magti", name: "5 000 MB", price: 12, spec: "5GB", best: false },
+              { operator: "Silknet", name: "5,000 MB", price: 7, spec: "5GB", best: true },
+              { operator: "Cellfie", name: "5 GB", price: 7, spec: "5GB", best: false },
+            ],
+          },
+          {
+            category: "ულიმიტო ინტერნეტი",
+            title: "1 დღე",
+            validity: 1,
+            n: 1,
+            ops: [{ operator: "Magti", name: "1 დღე", price: 2, spec: "Unlimited", best: true }],
+          },
+        ],
+      },
+      { validityDays: 30, maxPrice: 10 },
+    );
+
+    expect(result.count).toBe(1);
+    expect(result.packages[0]?.offers.map((o) => o.operator)).toEqual([
+      "Cellfie",
+      "Silknet",
+    ]);
+    expect(result.packages[0]?.cheapestOffer?.price).toBe(7);
+  });
+
+  it("formats categories extracting total and flagging English slugs", () => {
+    const result = formatCategories(
+      { ყველა: 20476, dairy: 1213, "რძის პროდუქტი": 737, drinks: 2379 },
+      "grocery",
+    );
+
+    expect(result.totalProducts).toBe(20476);
+    expect(result.categories.map((c) => c.key)).toEqual([
+      "drinks",
+      "dairy",
+      "რძის პროდუქტი",
+    ]);
+    expect(result.categories[0]?.isEnglishSlug).toBe(true);
+    expect(result.categories[2]?.isEnglishSlug).toBe(false);
+    expect(result.note).toContain("English category slugs");
+  });
+
+  it("sorts branches ascending by distanceKm", () => {
+    const sorted = formatBranches([
+      { store: "B", name: "B1", address: "Addr B", lat: 41.7, lng: 44.8, distanceKm: 2.5 },
+      { store: "A", name: "A1", address: "Addr A", lat: 41.7, lng: 44.8, distanceKm: 1.1 },
+    ]);
+    expect(sorted.map((b) => b.store)).toEqual(["A", "B"]);
+  });
+});
