@@ -1,8 +1,4 @@
 User-agent: *
-Allow: /icon.png
-Allow: /icon-64.png
-Allow: /icon.svg
-Allow: /favicon.ico
-Allow: /favicon.svg
-Allow: /apple-touch-icon.png
-Disallow: /
+Disallow: /mcp
+Disallow: /api/
+Allow: /
