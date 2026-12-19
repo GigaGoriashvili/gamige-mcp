@@ -1092,4 +1092,108 @@ describe("PriceAggregatorService", () => {
       "dazoge:4860101990275",
     ]);
   });
+
+  it("supplements broad grocery unit_price_asc searches with nikora when dazoge still hasMore past page 10", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: [
+          {
+            id: "g-oil",
+            name: "მზესუმზირის ზეთი სლობოდა 1ლ",
+            prices: { Carrefour: 5.99 },
+            slug: "sloboda-carrefour",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("store") === "nikora") {
+        return jsonResp({
+          q: "ზეთი",
+          page: 1,
+          hasMore: false,
+          items: [
+            {
+              name: "მზესუმზირის ზეთი 1ლ სლობოდა",
+              price: 599,
+              old_price: 819,
+              volume: "1 ლ",
+              store: { name: "ნიკორა" },
+              href: "/product/nikora_NKR3000934/sloboda-nikora",
+            },
+          ],
+        });
+      }
+      const page = Number(url.searchParams.get("page") ?? "1");
+      return jsonResp({
+        q: "ზეთი",
+        page,
+        hasMore: true,
+        items: [
+          {
+            name: `მზესუმზირის ზეთი ძვირიანი ${page} 1ლ`,
+            price: 900 + page * 10,
+            old_price: 0,
+            volume: "1 ლ",
+            store: { name: "სპარი" },
+            href: `/product/spar_P${page}/expensive-oil`,
+          },
+        ],
+      });
+    });
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "ზეთი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+      limit: 5,
+    });
+
+    expect(dazogeFetch).toHaveBeenCalledTimes(11); // pages 1..10 + store=nikora
+    expect(res.results.slice(0, 2).map((r) => r.id)).toEqual([
+      "g-oil",
+      "dazoge:nikora_NKR3000934",
+    ]);
+    expect(res.results[1]?.cheapestStore).toEqual({ store: "ნიკორა", price: 5.99 });
+
+    // Non-fatal if supplemental nikora request fails
+    const failingNikoraFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("store") === "nikora") {
+        return new Response("Server Error", { status: 500 });
+      }
+      return jsonResp({
+        q: "ზეთი",
+        page: Number(url.searchParams.get("page") ?? "1"),
+        hasMore: true,
+        items: [
+          {
+            name: "ზეთი სათადარიგო 1ლ",
+            price: 850,
+            old_price: 0,
+            volume: "1 ლ",
+            store: { name: "სპარი" },
+            href: "/product/spar_fallback/oil",
+          },
+        ],
+      });
+    });
+    const aggFail = createAggregator(gamigeFetch, failingNikoraFetch);
+    const resFail = await aggFail.searchProducts({
+      q: "ზეთი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+      limit: 5,
+    });
+    expect(resFail.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok" });
+    expect(resFail.warnings).toEqual([]);
+    expect(resFail.results[0]?.id).toBe("g-oil");
+  });
 });

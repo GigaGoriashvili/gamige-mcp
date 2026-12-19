@@ -1171,6 +1171,31 @@ export class PriceAggregatorService {
       ) {
         const batch2 = await fetchDazogeBatch(DAZOGE_OVERFETCH_BATCH2_PAGES);
         dazogeHasMore = batch2.hasMore && batch2.lastHadItems;
+
+        // Nikora uses barcode-less synthetic IDs (`nikora_NKR...`) on dazoge.info, so
+        // broad queries (>240 items) push Nikora items past page 10. Supplement page 1
+        // scoped to `store: "nikora"` so Nikora deals are included in global cheapest sorts.
+        if (
+          dazogeHasMore &&
+          (!storeType || storeType.toLowerCase() === "grocery")
+        ) {
+          try {
+            const nikoraResp = await this.dazogeClient.search({
+              q: dazogeQuery,
+              page: 1,
+              store: "nikora",
+            });
+            for (const item of nikoraResp.items ?? []) {
+              const key = extractDazogeProductId(item.href) ?? item.href;
+              if (!seenDazogeKeys.has(key)) {
+                seenDazogeKeys.add(key);
+                dazogeItems.push(item);
+              }
+            }
+          } catch {
+            // Non-fatal: keep already fetched results.
+          }
+        }
       }
     }
 
