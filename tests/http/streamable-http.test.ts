@@ -99,7 +99,7 @@ describe("Streamable HTTP MCP server", () => {
     // /health
     const healthRes = await fetch(`${srv.baseUrl}/health`);
     expect(healthRes.status).toBe(200);
-    expect(await healthRes.json()).toEqual({ status: "ok", service: "gamige-mcp" });
+    expect(await healthRes.json()).toEqual({ status: "ok", service: "Gamige" });
 
     // GET /mcp -> 405 in stateless mode
     const getRes = await fetch(`${srv.baseUrl}/mcp`);
@@ -114,7 +114,7 @@ describe("Streamable HTTP MCP server", () => {
     });
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(9);
+    expect(tools).toHaveLength(10);
 
     const searchResult = await client.callTool({
       name: "search_products",
@@ -126,7 +126,7 @@ describe("Streamable HTTP MCP server", () => {
       results: Array<{ cheapestStore: { store: string; price: number } }>;
     };
     expect(parsedSearch.results[0]?.cheapestStore).toEqual({
-      store: "Agrohub",
+      store: "აგროჰაბი",
       price: 12.95,
     });
 
@@ -177,6 +177,6 @@ describe("Streamable HTTP MCP server", () => {
     });
 
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(9);
+    expect(tools).toHaveLength(10);
   });
 });

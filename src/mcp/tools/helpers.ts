@@ -1,9 +1,9 @@
 import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import {
-  GamigeApiError,
-  GamigeRateLimitError,
-  GamigeTimeoutError,
+  UpstreamApiError,
+  UpstreamRateLimitError,
+  UpstreamTimeoutError,
 } from "../../client/errors.js";
 
 export const READ_ONLY_ANNOTATIONS: ToolAnnotations = {
@@ -15,6 +15,12 @@ export const LANG_SCHEMA = z
   .enum(["ka", "en", "ru", "hy"])
   .default("ka")
   .describe("Response language code (ka, en, ru, hy). Defaults to 'ka'.");
+
+export const GAMIGE_ONLY_COVERAGE_NOTE =
+  "This result is sourced exclusively from gamige.com; coverage is limited to gamige.com and does not include dazoge.info-only stores.";
+
+export const GAMIGE_ONLY_TOOL_DISCLAIMER =
+  " Coverage limitation: data comes exclusively from gamige.com (does not include dazoge.info-only stores).";
 
 export function jsonResult(payload: unknown): CallToolResult {
   return {
@@ -41,7 +47,7 @@ export function errorResult(message: string): CallToolResult {
 
 export function formatToolError(error: unknown, context: string): CallToolResult {
   const errorType = error instanceof Error ? error.name : "UnknownError";
-  const status = error instanceof GamigeApiError ? String(error.status) : "n/a";
+  const status = error instanceof UpstreamApiError ? String(error.status) : "n/a";
   const rawMessage = error instanceof Error ? error.message : "unexpected error";
   const shortMessage = rawMessage.replace(/\s+/g, " ").trim().slice(0, 240);
 
@@ -49,15 +55,15 @@ export function formatToolError(error: unknown, context: string): CallToolResult
     `[mcp-tool-error] context="${context}" type=${errorType} status=${status} message="${shortMessage}"`,
   );
 
-  if (error instanceof GamigeRateLimitError) {
+  if (error instanceof UpstreamRateLimitError) {
     return errorResult(
       `${context}: ${error.message}. Please retry shortly.`,
     );
   }
-  if (error instanceof GamigeTimeoutError) {
+  if (error instanceof UpstreamTimeoutError) {
     return errorResult(`${context}: ${error.message}`);
   }
-  if (error instanceof GamigeApiError) {
+  if (error instanceof UpstreamApiError) {
     return errorResult(
       `${context}: upstream HTTP ${error.status}${error.bodySnippet ? ` - ${error.bodySnippet}` : ""}`,
     );

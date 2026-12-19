@@ -3,6 +3,8 @@ import { z } from "zod";
 import type { GamigeApiClient } from "../../client/gamige-client.js";
 import {
   errorResult,
+  GAMIGE_ONLY_COVERAGE_NOTE,
+  GAMIGE_ONLY_TOOL_DISCLAIMER,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
 } from "./helpers.js";
@@ -16,7 +18,7 @@ export function registerGetProductNutritionTool(
     {
       title: "Get Product Nutrition & Analysis",
       description:
-        "Get nutrition facts (calories, sugar, fat, salt, protein, carbs, fiber, saturated fat), ingredients, allergens, Nutri-Score, NOVA group, Yuka/health scores, and analysis for a product by barcode and/or name. If barcode analysis is unavailable and name is provided, automatically falls back to name-based analysis. Gracefully returns null fields if data is unavailable.",
+        `Get nutrition facts (calories, sugar, fat, salt, protein, carbs, fiber, saturated fat), ingredients, allergens, Nutri-Score, NOVA group, Yuka/health scores, and analysis for a product by barcode and/or name. If barcode analysis is unavailable and name is provided, automatically falls back to name-based analysis. Gracefully returns null fields if data is unavailable.${GAMIGE_ONLY_TOOL_DISCLAIMER}`,
       inputSchema: {
         barcode: z
           .string()
@@ -44,25 +46,37 @@ export function registerGetProductNutritionTool(
       if (barcode) {
         const byBarcode = await client.getProductAnalysis(barcode);
         if (byBarcode.found || !name) {
-          return jsonResult(byBarcode);
+          return jsonResult({
+            sourcePlatform: "gamige",
+            coverageNote: GAMIGE_ONLY_COVERAGE_NOTE,
+            ...byBarcode,
+          });
         }
 
         const byName = await client.getAnalysisByName(name);
         if (byName.found) {
           return jsonResult({
+            sourcePlatform: "gamige",
+            coverageNote: GAMIGE_ONLY_COVERAGE_NOTE,
             ...byName,
             barcode: byName.barcode ?? barcode,
           });
         }
 
         return jsonResult({
+          sourcePlatform: "gamige",
+          coverageNote: GAMIGE_ONLY_COVERAGE_NOTE,
           ...byBarcode,
           name: byBarcode.name ?? name,
         });
       }
 
       const byName = await client.getAnalysisByName(name!);
-      return jsonResult(byName);
+      return jsonResult({
+        sourcePlatform: "gamige",
+        coverageNote: GAMIGE_ONLY_COVERAGE_NOTE,
+        ...byName,
+      });
     },
   );
 }

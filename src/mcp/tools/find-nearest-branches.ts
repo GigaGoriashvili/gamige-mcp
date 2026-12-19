@@ -2,8 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { GamigeApiClient } from "../../client/gamige-client.js";
 import { formatBranches } from "../../domain/formatters.js";
+import { resolveStoreQuery } from "../../domain/store-registry.js";
 import {
   formatToolError,
+  GAMIGE_ONLY_COVERAGE_NOTE,
+  GAMIGE_ONLY_TOOL_DISCLAIMER,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
 } from "./helpers.js";
@@ -17,7 +20,7 @@ export function registerFindNearestBranchesTool(
     {
       title: "Find Nearest Branches",
       description:
-        "Find nearest store branches, fuel stations, or restaurants in Georgia by GPS coordinates (lat, lng), sorted by distance.",
+        `Find nearest store branches, fuel stations, or restaurants in Georgia by GPS coordinates (lat, lng), sorted by distance. Accepts Georgian or English chain names (e.g. 'ორი ნაბიჯი', 'კარფური', 'SPAR', 'PSP', 'Wissol').${GAMIGE_ONLY_TOOL_DISCLAIMER}`,
       inputSchema: {
         lat: z
           .number()
@@ -57,10 +60,15 @@ export function registerFindNearestBranchesTool(
         const apiKind =
           args.kind === "fuel" || args.kind === "restaurant" ? args.kind : undefined;
 
+        const resolvedStore = args.store ? resolveStoreQuery(args.store) : null;
+        const upstreamStore = resolvedStore
+          ? (resolvedStore.gamigeStore ?? resolvedStore.matched?.englishName ?? args.store)
+          : undefined;
+
         const response = await client.getStoreBranches({
           lat: args.lat,
           lng: args.lng,
-          store: args.store,
+          store: upstreamStore,
           limit: args.limit,
           kind: apiKind,
         });
@@ -68,6 +76,8 @@ export function registerFindNearestBranchesTool(
         const branches = formatBranches(response.branches ?? []);
 
         return jsonResult({
+          source: "gamige",
+          coverageNote: GAMIGE_ONLY_COVERAGE_NOTE,
           origin: {
             lat: args.lat,
             lng: args.lng,

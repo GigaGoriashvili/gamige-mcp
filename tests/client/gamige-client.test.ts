@@ -325,4 +325,49 @@ describe("GamigeApiClient", () => {
       GamigeApiError,
     );
   });
+
+  it("serves stale cache from getFuelPrices on transient upstream error", async () => {
+    let now = 1_000;
+    const cache = new InMemoryCacheStore({
+      defaultTtlMs: 1_000,
+      staleRetentionMs: 60_000,
+      now: () => now,
+    });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          warming_up: false,
+          prices: [
+            {
+              company: "Lukoil",
+              fuel_type: "პრემიუმი",
+              grade: "RON 95",
+              price: 4.12,
+              original_name: "Premium",
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(new Response("Service Unavailable", { status: 503 }));
+
+    const client = new GamigeApiClient({
+      cache,
+      cacheTtls: { fuel: 1_000 },
+      fetchFn: fetchMock,
+      sleepFn: async () => {},
+    });
+
+    const fresh = await client.getFuelPrices();
+    expect(fresh.prices).toHaveLength(1);
+
+    now += 5_000;
+    const stale = await client.getFuelPrices();
+    expect(stale.prices).toHaveLength(1);
+    expect(stale.prices?.[0]?.company).toBe("Lukoil");
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
+  });
 });

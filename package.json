@@ -14,7 +14,10 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.vercel.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "smoke": "node scripts/smoke-test.mjs"
+    "smoke": "node scripts/smoke-test.mjs",
+    "user:add": "node scripts/manage-users.mjs add",
+    "user:remove": "node scripts/manage-users.mjs remove",
+    "user:list": "node scripts/manage-users.mjs list"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

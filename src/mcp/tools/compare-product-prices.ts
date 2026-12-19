@@ -1,7 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { GamigeApiClient } from "../../client/gamige-client.js";
-import { formatCompareResult } from "../../domain/formatters.js";
+import type { PriceAggregatorService } from "../../domain/aggregator.js";
 import {
   formatToolError,
   jsonResult,
@@ -11,34 +10,32 @@ import {
 
 export function registerCompareProductPricesTool(
   server: McpServer,
-  client: GamigeApiClient,
-  baseUrl: string,
+  aggregator: PriceAggregatorService,
 ): void {
   server.registerTool(
     "compare_product_prices",
     {
       title: "Compare Product Prices",
       description:
-        "Compare a product's prices across all available stores on gamige.com using its product ID (obtained from search_products, lookup_barcode, or get_top_discounts). Combines store-by-store prices, price deltas, old prices/discounts, stock status, and direct store product URLs.",
+        "Compare a product's prices across all available Georgian stores aggregated from gamige.com and dazoge.info using any `product_id` returned by `search_products`, `lookup_barcode`, or `get_top_discounts` (including `dazoge:...` composite IDs, synthetic store IDs, or numeric barcodes). Returns canonical Georgian store names, store-by-store prices, price deltas, discounts, stock status, direct store URLs (when available), and source status. If `priceConflicts` is non-empty, both conflicting active prices for that store are included — advise the user that sources disagree and to double-check the price in-store.",
       inputSchema: {
         product_id: z
           .string()
           .trim()
           .min(1)
-          .describe("Gamige product ID (e.g. '7541' or '11338644')."),
+          .describe(
+            "Product ID from search/lookup (e.g. '7541', 'dazoge:4860051004237', 'dazoge:nikora_NKR3045477', or a barcode).",
+          ),
         lang: LANG_SCHEMA.optional(),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async (args) => {
       try {
-        const lang = args.lang ?? "ka";
-        const [compare, urls] = await Promise.all([
-          client.compareProduct(args.product_id, lang),
-          client.getProductUrlsSafe(args.product_id),
-        ]);
-
-        const formatted = formatCompareResult(compare, urls, baseUrl);
+        const formatted = await aggregator.compareProductPrices(
+          args.product_id,
+          args.lang ?? "ka",
+        );
         return jsonResult(formatted);
       } catch (error) {
         return formatToolError(

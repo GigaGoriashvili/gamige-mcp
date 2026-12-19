@@ -1,11 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { GamigeApiClient } from "../../client/gamige-client.js";
-import { formatCompareResult, formatProduct } from "../../domain/formatters.js";
-import type {
-  FormattedCompareResult,
-  NormalizedNutritionAnalysis,
-} from "../../domain/types.js";
+import type { PriceAggregatorService } from "../../domain/aggregator.js";
 import {
   formatToolError,
   jsonResult,
@@ -15,77 +10,52 @@ import {
 
 export function registerLookupBarcodeTool(
   server: McpServer,
-  client: GamigeApiClient,
-  baseUrl: string,
+  aggregator: PriceAggregatorService,
 ): void {
   server.registerTool(
     "lookup_barcode",
     {
       title: "Lookup Product by Barcode",
       description:
-        "Look up a product by its EAN/UPC barcode on gamige.com and compare its prices across stores (with direct store links when available). Optionally includes nutrition, ingredients, and health scores.",
+        "Look up a product by its EAN/UPC barcode across both gamige.com and dazoge.info and merge cross-store prices (with canonical Georgian store names and direct store links when available). If `priceConflicts` is non-empty, both conflicting active prices are returned so you can advise the user to verify the price in-store. Optionally includes nutrition facts, ingredients, and health scores (nutrition analysis comes from gamige.com only).",
       inputSchema: {
         barcode: z
           .string()
           .trim()
           .min(1)
-          .describe("Product barcode (EAN/UPC, e.g. '8004123002752')."),
+          .describe("Product barcode (EAN/UPC, e.g. '4860051004237')."),
         include_nutrition: z
           .boolean()
           .default(false)
-          .describe("If true, also fetches nutrition facts, ingredients, and scores."),
+          .describe(
+            "If true, also fetches nutrition facts, ingredients, and health scores (sourced from gamige.com only).",
+          ),
         lang: LANG_SCHEMA.optional(),
       },
       annotations: READ_ONLY_ANNOTATIONS,
     },
     async (args) => {
       try {
-        const lang = args.lang ?? "ka";
-        const lookup = await client.lookupBarcode(args.barcode);
-
-        if (!lookup.product) {
-          return jsonResult({
-            found: false,
-            barcode: args.barcode,
-            product: null,
-            comparison: null,
-            nutrition: null,
-          });
-        }
-
-        const product = lookup.product;
-        const formattedProduct = formatProduct(product, baseUrl);
-
-        let comparison: FormattedCompareResult | null = null;
-        try {
-          const [compare, urls] = await Promise.all([
-            client.compareProduct(product.id, lang),
-            client.getProductUrlsSafe(product.id),
-          ]);
-          comparison = formatCompareResult(compare, urls, baseUrl);
-        } catch {
-          comparison = null;
-        }
-
-        let nutrition: NormalizedNutritionAnalysis | null = null;
-        if (args.include_nutrition) {
-          nutrition = await client.getProductAnalysis(args.barcode);
-          if (!nutrition.found && product.name.trim() !== "") {
-            const byName = await client.getAnalysisByName(product.name);
-            if (byName.found) {
-              nutrition = byName;
-            }
-          }
-        }
-
-        return jsonResult({
-          found: true,
-          barcode: args.barcode,
-          currency: "GEL",
-          product: formattedProduct,
-          comparison,
-          nutrition,
+        const result = await aggregator.lookupBarcode(args.barcode, {
+          includeNutrition: args.include_nutrition,
+          lang: args.lang ?? "ka",
         });
+
+        const payload: Record<string, unknown> = {
+          found: result.found,
+          barcode: result.barcode,
+          currency: result.currency,
+          sources: result.sources,
+          sourceStatus: result.sourceStatus,
+          product: result.product,
+          comparison: result.comparison,
+          nutrition: result.nutrition,
+        };
+        if (result.warnings.length > 0) {
+          payload.warnings = result.warnings;
+        }
+
+        return jsonResult(payload);
       } catch (error) {
         return formatToolError(
           error,

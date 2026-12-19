@@ -4,6 +4,8 @@ import type { GamigeApiClient } from "../../client/gamige-client.js";
 import { formatProduct } from "../../domain/formatters.js";
 import {
   formatToolError,
+  GAMIGE_ONLY_COVERAGE_NOTE,
+  GAMIGE_ONLY_TOOL_DISCLAIMER,
   jsonResult,
   LANG_SCHEMA,
   READ_ONLY_ANNOTATIONS,
@@ -19,7 +21,7 @@ export function registerGetTopDiscountsTool(
     {
       title: "Get Top Discounts",
       description:
-        "Get top current savings, discounts, and biggest cross-store price differences on gamige.com.",
+        `Get top current savings, discounts, and biggest cross-store price differences on gamige.com.${GAMIGE_ONLY_TOOL_DISCLAIMER}`,
       inputSchema: {
         lang: LANG_SCHEMA.optional(),
         limit: z
@@ -41,6 +43,8 @@ export function registerGetTopDiscountsTool(
         const results = sliced.map((item) => formatProduct(item, baseUrl));
 
         return jsonResult({
+          source: "gamige",
+          coverageNote: GAMIGE_ONLY_COVERAGE_NOTE,
           lang,
           currency: "GEL",
           count: results.length,

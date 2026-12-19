@@ -7,6 +7,7 @@ import type {
   GamigeProductUrlEntry,
   GamigeRawAnalysisResponse,
 } from "../client/types.js";
+import { canonicalizeStoreName } from "./store-registry.js";
 import type {
   BestDiscount,
   CompareStoreDetail,
@@ -41,7 +42,7 @@ export function buildGamigeProductUrl(
   return `${normalizedBase}/?p=${encodeURIComponent(product.id)}`;
 }
 
-function computeDiscount(
+export function computeDiscount(
   price: number,
   oldPrice: number | null | undefined,
 ): {
@@ -70,21 +71,44 @@ export function formatProduct(
   product: GamigeProduct,
   baseUrl: string,
 ): FormattedProduct {
-  const rawEntries = Object.entries(product.prices ?? {}).filter(
-    ([, price]) => typeof price === "number" && Number.isFinite(price),
+  const byStore = new Map<string, { price: number; oldPrice: number | null }>();
+
+  for (const [rawStore, rawPrice] of Object.entries(product.prices ?? {})) {
+    if (typeof rawPrice !== "number" || !Number.isFinite(rawPrice)) {
+      continue;
+    }
+    const store = canonicalizeStoreName(rawStore);
+    const price = roundMoney(rawPrice);
+    const oldRaw = product.oldPrices?.[rawStore];
+    const oldPrice =
+      typeof oldRaw === "number" && Number.isFinite(oldRaw) && oldRaw > price
+        ? roundMoney(oldRaw)
+        : null;
+
+    const existing = byStore.get(store);
+    if (!existing || price < existing.price) {
+      byStore.set(store, {
+        price,
+        oldPrice: oldPrice ?? existing?.oldPrice ?? null,
+      });
+    } else if (existing.oldPrice === null && oldPrice !== null) {
+      existing.oldPrice = oldPrice;
+    }
+  }
+
+  const rawEntries = [...byStore.entries()].sort(
+    (a, b) => a[1].price - b[1].price || a[0].localeCompare(b[0], "ka"),
   );
-  rawEntries.sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
 
   const cheapestEntry = rawEntries[0];
   const highestEntry = rawEntries[rawEntries.length - 1];
-  const minPrice = cheapestEntry ? cheapestEntry[1] : null;
+  const minPrice = cheapestEntry ? cheapestEntry[1].price : null;
 
   let bestDiscount: BestDiscount | null = null;
 
-  const prices: StorePriceEntry[] = rawEntries.map(([store, rawPrice]) => {
-    const price = roundMoney(rawPrice);
-    const oldRaw = product.oldPrices?.[store];
-    const discount = computeDiscount(price, oldRaw);
+  const prices: StorePriceEntry[] = rawEntries.map(([store, entry]) => {
+    const price = entry.price;
+    const discount = computeDiscount(price, entry.oldPrice);
 
     if (
       discount.oldPrice !== null &&
@@ -109,15 +133,23 @@ export function formatProduct(
       discountAmount: discount.discountAmount,
       discountPercent: discount.discountPercent,
       deltaFromCheapest: minPrice !== null ? roundMoney(price - minPrice) : 0,
+      sources: ["gamige"],
     };
   });
 
   let storeSpread: PriceSpread | null = null;
-  if (cheapestEntry && highestEntry && rawEntries.length >= 2 && highestEntry[1] > cheapestEntry[1]) {
-    const amount = roundMoney(highestEntry[1] - cheapestEntry[1]);
-    const percent = roundMoney((amount / highestEntry[1]) * 100);
+  if (
+    cheapestEntry &&
+    highestEntry &&
+    rawEntries.length >= 2 &&
+    highestEntry[1].price > cheapestEntry[1].price
+  ) {
+    const amount = roundMoney(highestEntry[1].price - cheapestEntry[1].price);
+    const percent = roundMoney((amount / highestEntry[1].price) * 100);
     storeSpread = { amount, percent };
   }
+
+  const gamigeUrl = buildGamigeProductUrl(baseUrl, product);
 
   return {
     id: String(product.id),
@@ -126,14 +158,16 @@ export function formatProduct(
     category: product.category?.trim() ? product.category.trim() : null,
     storeType: product.storeType?.trim() ? product.storeType.trim() : null,
     barcode: product.barcode?.trim() ? product.barcode.trim() : null,
-    gamigeUrl: buildGamigeProductUrl(baseUrl, product),
+    url: gamigeUrl,
+    urls: { gamige: gamigeUrl },
+    sources: ["gamige"],
     image: product.image?.trim() ? product.image.trim() : null,
     priceTrend: product.priceTrend?.trim() ? product.priceTrend.trim() : null,
     cheapestStore: cheapestEntry
-      ? { store: cheapestEntry[0], price: roundMoney(cheapestEntry[1]) }
+      ? { store: cheapestEntry[0], price: cheapestEntry[1].price }
       : null,
     highestPrice: highestEntry
-      ? { store: highestEntry[0], price: roundMoney(highestEntry[1]) }
+      ? { store: highestEntry[0], price: highestEntry[1].price }
       : null,
     storeSpread,
     bestDiscount,
@@ -148,24 +182,31 @@ export function formatCompareResult(
 ): FormattedCompareResult {
   const exactUrlMap = new Map<string, GamigeProductUrlEntry>();
   const lowerUrlMap = new Map<string, GamigeProductUrlEntry>();
+  const canonicalUrlMap = new Map<string, GamigeProductUrlEntry>();
 
   for (const entry of urls) {
     exactUrlMap.set(entry.store, entry);
     lowerUrlMap.set(entry.store.trim().toLowerCase(), entry);
+    canonicalUrlMap.set(canonicalizeStoreName(entry.store), entry);
   }
 
   const sortedRaw = [...(compare.stores ?? [])].sort(
-    (a, b) => a.price - b.price || a.store.localeCompare(b.store),
+    (a, b) =>
+      a.price - b.price ||
+      canonicalizeStoreName(a.store).localeCompare(canonicalizeStoreName(b.store), "ka"),
   );
 
   const minPrice = sortedRaw[0]?.price;
 
   const stores: CompareStoreDetail[] = sortedRaw.map((entry) => {
+    const canonicalStore = canonicalizeStoreName(entry.store);
     const price = roundMoney(entry.price);
     const oldRaw = entry.oldPrice ?? compare.product.oldPrices?.[entry.store] ?? null;
     const discount = computeDiscount(price, oldRaw);
     const urlEntry =
-      exactUrlMap.get(entry.store) ?? lowerUrlMap.get(entry.store.trim().toLowerCase());
+      exactUrlMap.get(entry.store) ??
+      lowerUrlMap.get(entry.store.trim().toLowerCase()) ??
+      canonicalUrlMap.get(canonicalStore);
 
     const delta =
       typeof entry.delta === "number" && Number.isFinite(entry.delta)
@@ -175,7 +216,7 @@ export function formatCompareResult(
           : 0;
 
     return {
-      store: entry.store,
+      store: canonicalStore,
       price,
       oldPrice: discount.oldPrice,
       discountAmount: discount.discountAmount,
@@ -188,6 +229,7 @@ export function formatCompareResult(
         Number.isFinite(urlEntry.trade_in_price)
           ? roundMoney(urlEntry.trade_in_price)
           : null,
+      sources: ["gamige"],
     };
   });
 
@@ -196,7 +238,7 @@ export function formatCompareResult(
 
   const bestPrice = compare.bestPrice
     ? {
-        store: compare.bestPrice.store,
+        store: canonicalizeStoreName(compare.bestPrice.store),
         price: roundMoney(compare.bestPrice.price),
       }
     : firstStore
@@ -204,7 +246,8 @@ export function formatCompareResult(
       : null;
 
   let priceSpread: FormattedCompareResult["priceSpread"] = null;
-  if (firstStore && lastStore && stores.length >= 2) {
+  const distinctStores = new Set(stores.map((s) => s.store)).size;
+  if (firstStore && lastStore && distinctStores >= 2) {
     const savingsAmount = roundMoney(lastStore.price - firstStore.price);
     const savingsPercent =
       lastStore.price > 0 ? roundMoney((savingsAmount / lastStore.price) * 100) : 0;
@@ -216,6 +259,8 @@ export function formatCompareResult(
     };
   }
 
+  const gamigeUrl = buildGamigeProductUrl(baseUrl, compare.product);
+
   return {
     product: {
       id: String(compare.product.id),
@@ -224,13 +269,16 @@ export function formatCompareResult(
       category: compare.product.category?.trim() ? compare.product.category.trim() : null,
       storeType: compare.product.storeType?.trim() ? compare.product.storeType.trim() : null,
       barcode: compare.product.barcode?.trim() ? compare.product.barcode.trim() : null,
-      gamigeUrl: buildGamigeProductUrl(baseUrl, compare.product),
+      url: gamigeUrl,
+      urls: { gamige: gamigeUrl },
+      sources: ["gamige"],
       image: compare.product.image?.trim() ? compare.product.image.trim() : null,
       priceTrend: compare.product.priceTrend?.trim() ? compare.product.priceTrend.trim() : null,
     },
     currency: "GEL",
     bestPrice,
     priceSpread,
+    priceConflicts: [],
     stores,
   };
 }
@@ -521,7 +569,7 @@ export function formatBranches(branches: GamigeBranchEntry[]): FormattedBranch[]
   return [...branches]
     .sort((a, b) => a.distanceKm - b.distanceKm)
     .map((branch) => ({
-      store: branch.store,
+      store: canonicalizeStoreName(branch.store),
       name: branch.name,
       address: branch.address,
       lat: branch.lat,

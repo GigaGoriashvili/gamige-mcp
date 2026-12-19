@@ -2,8 +2,14 @@ export interface ServerConfig {
   host: string;
   port: number;
   gamigeBaseUrl: string;
+  dazogeBaseUrl: string;
+  dazogeEnabled: boolean;
   authTokensRaw?: string;
   authToken?: string;
+  upstashRedisRestUrl?: string;
+  upstashRedisRestToken?: string;
+  mcpAuthRedisKey: string;
+  mcpAuthCacheTtlMs: number;
   userAgent: string;
   requestTimeoutMs: number;
   cacheDefaultTtlMs: number;
@@ -13,7 +19,10 @@ export interface ServerConfig {
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 3000;
 const DEFAULT_BASE_URL = "https://gamige.com";
-const DEFAULT_USER_AGENT = "gamige-mcp/0.1.0 (+https://gamige.com)";
+const DEFAULT_DAZOGE_BASE_URL = "https://dazoge.info";
+const DEFAULT_REDIS_TOKENS_KEY = "mcp:auth:tokens";
+const DEFAULT_AUTH_CACHE_TTL_MS = 60_000;
+const DEFAULT_USER_AGENT = "Gamige/0.1.0 (+https://gamige.com)";
 const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
 const DEFAULT_CACHE_TTL_MS = 180_000;
 const DEFAULT_CACHE_MAX_ENTRIES = 1000;
@@ -44,6 +53,20 @@ function parsePort(raw: string | undefined, fallback: number): number {
   return parsed;
 }
 
+function parseBoolean(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw.trim() === "") {
+    return fallback;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "false" || normalized === "0" || normalized === "no") {
+    return false;
+  }
+  if (normalized === "true" || normalized === "1" || normalized === "yes") {
+    return true;
+  }
+  return fallback;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const rawTokens = env.MCP_AUTH_TOKENS?.trim();
   const rawToken = rawTokens ? undefined : (env.GAMIGE_AUTH_TOKEN ?? env.MCP_AUTH_TOKEN);
@@ -52,10 +75,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const rawBaseUrl = env.GAMIGE_BASE_URL?.trim() || DEFAULT_BASE_URL;
   const gamigeBaseUrl = rawBaseUrl.replace(/\/+$/, "");
 
+  const rawDazogeBaseUrl = env.DAZOGE_BASE_URL?.trim() || DEFAULT_DAZOGE_BASE_URL;
+  const dazogeBaseUrl = rawDazogeBaseUrl.replace(/\/+$/, "");
+
+  const redisUrl = (env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL)?.trim();
+  const redisToken = (env.UPSTASH_REDIS_REST_TOKEN ?? env.KV_REST_API_TOKEN)?.trim();
+
   const config: ServerConfig = {
     host: env.HOST?.trim() || DEFAULT_HOST,
     port: parsePort(env.PORT, DEFAULT_PORT),
     gamigeBaseUrl,
+    dazogeBaseUrl,
+    dazogeEnabled: parseBoolean(env.DAZOGE_ENABLED, true),
+    mcpAuthRedisKey: env.MCP_AUTH_REDIS_KEY?.trim() || DEFAULT_REDIS_TOKENS_KEY,
+    mcpAuthCacheTtlMs: parsePositiveInt(
+      env.MCP_AUTH_CACHE_TTL_MS,
+      DEFAULT_AUTH_CACHE_TTL_MS,
+      "MCP_AUTH_CACHE_TTL_MS",
+    ),
     userAgent: env.GAMIGE_USER_AGENT?.trim() || DEFAULT_USER_AGENT,
     requestTimeoutMs: parsePositiveInt(
       env.GAMIGE_REQUEST_TIMEOUT_MS,
@@ -73,6 +110,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       "GAMIGE_CACHE_MAX_ENTRIES",
     ),
   };
+
+  if (redisUrl && redisToken) {
+    config.upstashRedisRestUrl = redisUrl.replace(/\/+$/, "");
+    config.upstashRedisRestToken = redisToken;
+  }
 
   if (rawTokens) {
     config.authTokensRaw = rawTokens;

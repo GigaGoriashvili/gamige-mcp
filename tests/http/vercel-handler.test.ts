@@ -74,7 +74,7 @@ describe("Vercel /api/mcp stateless handler", () => {
       expect(await res.json()).toEqual({ error: "Unauthorized" });
     }
 
-    // Authenticated POST via Authorization: Bearer -> 200 + 9 tools
+    // Authenticated POST via Authorization: Bearer -> 200 + 10 tools
     const listRes = await fetch(`${srv.baseUrl}/mcp`, {
       method: "POST",
       headers: {
@@ -87,7 +87,7 @@ describe("Vercel /api/mcp stateless handler", () => {
     const listJson = (await listRes.json()) as {
       result: { tools: Array<{ name: string }> };
     };
-    expect(listJson.result.tools).toHaveLength(9);
+    expect(listJson.result.tools).toHaveLength(10);
 
     // Authenticated POST via ?token= query parameter -> 200 + initialize
     const initRes = await fetch(`${srv.baseUrl}/mcp?token=tok-friend1-456`, {
@@ -108,7 +108,7 @@ describe("Vercel /api/mcp stateless handler", () => {
     const initJson = (await initRes.json()) as {
       result: { serverInfo: { name: string } };
     };
-    expect(initJson.result.serverInfo.name).toBe("gamige-mcp");
+    expect(initJson.result.serverInfo.name).toBe("Gamige");
 
     // Authenticated GET and DELETE -> 405 Method Not Allowed
     for (const method of ["GET", "DELETE"]) {
@@ -142,6 +142,6 @@ describe("Vercel /api/mcp stateless handler", () => {
     });
     expect(res.status).toBe(200);
     const json = (await res.json()) as { result: { tools: unknown[] } };
-    expect(json.result.tools).toHaveLength(9);
+    expect(json.result.tools).toHaveLength(10);
   });
 });

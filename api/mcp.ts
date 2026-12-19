@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { InMemoryCacheStore } from "../src/cache/memory-cache.js";
+import { DazogeApiClient } from "../src/client/dazoge-client.js";
 import { GamigeApiClient } from "../src/client/gamige-client.js";
 import { loadConfig } from "../src/config.js";
 import {
@@ -7,6 +8,10 @@ import {
   type AuthTokenEntry,
 } from "../src/http/auth.js";
 import { createStatelessMcpHandler } from "../src/http/mcp-handler.js";
+import {
+  createDynamicAuthTokenProvider,
+  resolveUpstashRedisConfig,
+} from "../src/http/token-store.js";
 
 const config = loadConfig();
 
@@ -23,10 +28,19 @@ const client = new GamigeApiClient({
   cache,
 });
 
+const dazogeClient = config.dazogeEnabled
+  ? new DazogeApiClient({
+      baseUrl: config.dazogeBaseUrl,
+      userAgent: config.userAgent,
+      timeoutMs: config.requestTimeoutMs,
+      cache,
+    })
+  : null;
+
 let cachedAuthKey: string | undefined;
 let cachedAuthEntries: AuthTokenEntry[] = [];
 
-function getAuthTokens(): readonly AuthTokenEntry[] {
+function getEnvAuthTokens(): readonly AuthTokenEntry[] {
   const authTokensRaw = process.env.MCP_AUTH_TOKENS;
   const legacyToken =
     authTokensRaw !== undefined
@@ -45,9 +59,18 @@ function getAuthTokens(): readonly AuthTokenEntry[] {
   return cachedAuthEntries;
 }
 
+const getAuthTokens = createDynamicAuthTokenProvider({
+  redis: resolveUpstashRedisConfig(process.env),
+  cacheTtlMs: config.mcpAuthCacheTtlMs,
+  getEnvTokens: getEnvAuthTokens,
+});
+
 const mcpHandler = createStatelessMcpHandler({
   client,
+  dazogeClient,
   baseUrl: config.gamigeBaseUrl,
+  dazogeBaseUrl: config.dazogeBaseUrl,
+  serverName: "Gamige",
   getAuthTokens,
 });
 

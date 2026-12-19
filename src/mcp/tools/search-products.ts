@@ -1,7 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import type { GamigeApiClient } from "../../client/gamige-client.js";
-import { formatProduct } from "../../domain/formatters.js";
+import type { PriceAggregatorService } from "../../domain/aggregator.js";
 import {
   formatToolError,
   jsonResult,
@@ -11,15 +10,14 @@ import {
 
 export function registerSearchProductsTool(
   server: McpServer,
-  client: GamigeApiClient,
-  baseUrl: string,
+  aggregator: PriceAggregatorService,
 ): void {
   server.registerTool(
     "search_products",
     {
       title: "Search Products",
       description:
-        "Search products and services across Georgian stores on gamige.com. Returns store prices sorted ascending, the cheapest store, current discounts (from old prices), cross-store price spread, and gamige.com links. IMPORTANT: Before filtering by `category`, call `get_categories` first for the target `store_type` — `grocery` uses English category slugs (e.g. 'dairy', 'drinks', 'snacks', 'sweets'), while other sectors ('pharmacy', 'electronics', 'perfume', 'tires', 'construction', 'restaurants') use Georgian category names.",
+        "Search products and compare prices across Georgian stores aggregated from gamige.com and dazoge.info. Returns canonical Georgian store names, prices sorted ascending in GEL, cheapest store, discounts, cross-store spread, product links, and source metadata. IMPORTANT: (1) Before filtering by `category`, call `get_categories` first (`grocery` uses English slugs like 'dairy'/'drinks', other sectors use Georgian names; `category` filtering applies to gamige.com only). (2) Call `list_stores` to see supported grocery, pharmacy, and alcohol chains — `store` accepts Georgian names (e.g. 'სუფთა სახლი', 'ორი ნაბიჯი'), English names (e.g. 'Carrefour', 'Libre', 'PSP', 'EE'), or slugs (e.g. 'sufta_saxli', 'ori_nabiji'). (3) Items with `partialStorePrices: true` (from dazoge.info search) only include the single cheapest store; call `compare_product_prices` with their `id` for the full cross-store breakdown. (4) If `priceConflicts` is present on an item, tell the user that active prices differed across sources for that store and advise double-checking in-store.",
       inputSchema: {
         q: z
           .string()
@@ -29,22 +27,26 @@ export function registerSearchProductsTool(
           .string()
           .optional()
           .describe(
-            "Sector filter. Known values: 'grocery', 'pharmacy', 'electronics', 'perfume', 'tires', 'construction', 'restaurants'.",
+            "Sector filter. Known values: 'grocery', 'pharmacy', 'alcohol' (dazoge.info), 'electronics', 'perfume', 'tires', 'construction', 'restaurants' (gamige.com only).",
           ),
         category: z
           .string()
           .optional()
           .describe(
-            "Exact category key obtained from `get_categories` for the chosen `store_type`.",
+            "Exact category key obtained from `get_categories` for the chosen `store_type` (gamige.com only).",
           ),
         store: z
           .string()
           .optional()
-          .describe("Filter by store name (e.g. 'Carrefour', 'Agrohub', '2 Nabiji', 'PSP', 'EE')."),
+          .describe(
+            "Filter by store name or slug in Georgian or English (e.g. 'კარფური', 'Carrefour', 'სუფთა სახლი', 'ori_nabiji', 'პსპ', 'EE').",
+          ),
         sort: z
-          .enum(["popular", "price_asc", "price_desc", "discount"])
+          .enum(["popular", "price_asc", "price_desc", "discount", "promo"])
           .optional()
-          .describe("Sort order: 'popular' (default), 'price_asc', 'price_desc', or 'discount'."),
+          .describe(
+            "Sort order: 'popular' (default), 'price_asc', 'price_desc', 'discount', or 'promo'.",
+          ),
         all_stores: z
           .boolean()
           .optional()
@@ -68,8 +70,7 @@ export function registerSearchProductsTool(
     },
     async (args) => {
       try {
-        const lang = args.lang ?? "ka";
-        const response = await client.search({
+        const result = await aggregator.searchProducts({
           q: args.q,
           storeType: args.store_type,
           category: args.category,
@@ -78,36 +79,23 @@ export function registerSearchProductsTool(
           allStores: args.all_stores,
           limit: args.limit,
           page: args.page,
-          lang,
+          lang: args.lang ?? "ka",
         });
 
-        const formatted = (response.results ?? []).map((item) =>
-          formatProduct(item, baseUrl),
-        );
+        const payload: Record<string, unknown> = {
+          query: result.query,
+          filters: result.filters,
+          currency: result.currency,
+          sources: result.sources,
+          sourceStatus: result.sourceStatus,
+          pagination: result.pagination,
+          results: result.results,
+        };
+        if (result.warnings.length > 0) {
+          payload.warnings = result.warnings;
+        }
 
-        const total = response.total ?? formatted.length;
-        const page = response.page ?? args.page;
-        const limit = response.limit ?? args.limit;
-
-        return jsonResult({
-          query: args.q ?? null,
-          filters: {
-            storeType: args.store_type ?? null,
-            category: args.category ?? null,
-            store: args.store ?? null,
-            sort: args.sort ?? "popular",
-            allStores: args.all_stores ?? false,
-            lang,
-          },
-          currency: "GEL",
-          pagination: {
-            page,
-            limit,
-            total,
-            hasMore: page * limit < total,
-          },
-          results: formatted,
-        });
+        return jsonResult(payload);
       } catch (error) {
         return formatToolError(error, "Failed to search products");
       }

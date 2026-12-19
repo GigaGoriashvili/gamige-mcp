@@ -12,6 +12,7 @@ const EXPECTED_TOOLS = [
   "search_products",
   "compare_product_prices",
   "lookup_barcode",
+  "list_stores",
   "get_top_discounts",
   "get_categories",
   "get_product_nutrition",
@@ -83,7 +84,7 @@ async function runCheck(name, fn) {
 }
 
 async function main() {
-  console.log(`Running gamige-mcp live smoke test against ${MCP_URL}`);
+  console.log(`Running Gamige live smoke test against ${MCP_URL}`);
 
   const results = [];
 
@@ -101,7 +102,7 @@ async function main() {
   );
 
   results.push(
-    await runCheck("tools/list (all 9 tools registered)", async () => {
+    await runCheck("tools/list (all 10 tools registered)", async () => {
       const res = await postRpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
       if (res.status !== 200) {
         throw new Error(`Expected HTTP 200, got HTTP ${res.status}`);

@@ -43,23 +43,25 @@ describe("formatters", () => {
       "https://gamige.com",
     );
 
-    expect(formatted.cheapestStore).toEqual({ store: "Agrohub", price: 12.95 });
-    expect(formatted.highestPrice).toEqual({ store: "Goodwill", price: 26.25 });
+    expect(formatted.cheapestStore).toEqual({ store: "აგროჰაბი", price: 12.95 });
+    expect(formatted.highestPrice).toEqual({ store: "გუდვილი", price: 26.25 });
     expect(formatted.storeSpread).toEqual({ amount: 13.3, percent: 50.67 });
     expect(formatted.bestDiscount).toEqual({
-      store: "Agrohub",
+      store: "აგროჰაბი",
       price: 12.95,
       oldPrice: 21.95,
       discountAmount: 9,
       discountPercent: 41,
     });
     expect(formatted.prices.map((p) => p.store)).toEqual([
-      "Agrohub",
-      "Carrefour",
-      "Goodwill",
+      "აგროჰაბი",
+      "კარფური",
+      "გუდვილი",
     ]);
     expect(formatted.prices[1]?.deltaFromCheapest).toBe(7);
-    expect(formatted.gamigeUrl).toBe("https://gamige.com/p/basso-7541");
+    expect(formatted.url).toBe("https://gamige.com/p/basso-7541");
+    expect(formatted.urls).toEqual({ gamige: "https://gamige.com/p/basso-7541" });
+    expect(formatted.sources).toEqual(["gamige"]);
   });
 
   it("merges direct store URLs case-insensitively in formatCompareResult", () => {
@@ -219,11 +221,11 @@ describe("formatters", () => {
     expect(result.note).toContain("English category slugs");
   });
 
-  it("sorts branches ascending by distanceKm", () => {
+  it("sorts branches ascending by distanceKm and canonicalizes known store names", () => {
     const sorted = formatBranches([
-      { store: "B", name: "B1", address: "Addr B", lat: 41.7, lng: 44.8, distanceKm: 2.5 },
+      { store: "Carrefour", name: "C1", address: "Addr C", lat: 41.7, lng: 44.8, distanceKm: 2.5 },
       { store: "A", name: "A1", address: "Addr A", lat: 41.7, lng: 44.8, distanceKm: 1.1 },
     ]);
-    expect(sorted.map((b) => b.store)).toEqual(["A", "B"]);
+    expect(sorted.map((b) => b.store)).toEqual(["A", "კარფური"]);
   });
 });

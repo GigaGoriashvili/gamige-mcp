@@ -1,15 +1,20 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { DazogeApiClient } from "../client/dazoge-client.js";
 import type { GamigeApiClient } from "../client/gamige-client.js";
 import { createGamigeMcpServer } from "../mcp/server.js";
 import { authenticateRequest, type AuthTokenEntry } from "./auth.js";
 
 export interface StatelessMcpHandlerOptions {
   client: GamigeApiClient;
+  dazogeClient?: DazogeApiClient | null;
   baseUrl?: string;
+  dazogeBaseUrl?: string;
   serverName?: string;
   serverVersion?: string;
-  getAuthTokens?: () => readonly AuthTokenEntry[];
+  getAuthTokens?: () =>
+    | readonly AuthTokenEntry[]
+    | Promise<readonly AuthTokenEntry[]>;
 }
 
 export type McpIncomingRequest = IncomingMessage & {
@@ -56,7 +61,7 @@ export function createStatelessMcpHandler(
       return;
     }
 
-    const entries = options.getAuthTokens ? options.getAuthTokens() : [];
+    const entries = options.getAuthTokens ? await options.getAuthTokens() : [];
     const auth = authenticateRequest(
       {
         headers: req.headers,
@@ -127,6 +132,8 @@ export function createStatelessMcpHandler(
       name: options.serverName,
       version: options.serverVersion,
       baseUrl: options.baseUrl,
+      dazogeClient: options.dazogeClient,
+      dazogeBaseUrl: options.dazogeBaseUrl,
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

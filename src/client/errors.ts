@@ -1,32 +1,51 @@
-export class GamigeApiError extends Error {
+export class UpstreamApiError extends Error {
   readonly status: number;
   readonly url: string;
   readonly bodySnippet: string;
+  readonly service: string;
 
-  constructor(message: string, status: number, url: string, bodySnippet = "") {
+  constructor(
+    message: string,
+    status: number,
+    url: string,
+    bodySnippet = "",
+    service = "Upstream",
+  ) {
     super(message);
-    this.name = "GamigeApiError";
+    this.name = "UpstreamApiError";
     this.status = status;
     this.url = url;
     this.bodySnippet = bodySnippet;
+    this.service = service;
   }
 }
 
-export class GamigeRateLimitError extends GamigeApiError {
+export class UpstreamRateLimitError extends UpstreamApiError {
   readonly retryAfterSeconds?: number;
 
-  constructor(url: string, retryAfterSeconds?: number, bodySnippet = "") {
+  constructor(
+    url: string,
+    retryAfterSeconds?: number,
+    bodySnippet = "",
+    service = "Upstream",
+  ) {
     const suffix =
       retryAfterSeconds !== undefined ? ` (retry after ${retryAfterSeconds}s)` : "";
-    super(`Gamige API rate limit exceeded (HTTP 429)${suffix}`, 429, url, bodySnippet);
-    this.name = "GamigeRateLimitError";
+    super(
+      `${service} API rate limit exceeded (HTTP 429)${suffix}`,
+      429,
+      url,
+      bodySnippet,
+      service,
+    );
+    this.name = "UpstreamRateLimitError";
     if (retryAfterSeconds !== undefined) {
       this.retryAfterSeconds = retryAfterSeconds;
     }
   }
 }
 
-export class GamigeUnexpectedResponseError extends GamigeApiError {
+export class UpstreamUnexpectedResponseError extends UpstreamApiError {
   readonly contentType: string;
 
   constructor(
@@ -35,21 +54,106 @@ export class GamigeUnexpectedResponseError extends GamigeApiError {
     url: string,
     contentType = "",
     bodySnippet = "",
+    service = "Upstream",
   ) {
-    super(message, status, url, bodySnippet);
-    this.name = "GamigeUnexpectedResponseError";
+    super(message, status, url, bodySnippet, service);
+    this.name = "UpstreamUnexpectedResponseError";
     this.contentType = contentType;
   }
 }
 
-export class GamigeTimeoutError extends Error {
+export class UpstreamTimeoutError extends Error {
   readonly url: string;
   readonly timeoutMs: number;
+  readonly service: string;
 
-  constructor(url: string, timeoutMs: number) {
-    super(`Gamige API request timed out after ${timeoutMs}ms: ${url}`);
-    this.name = "GamigeTimeoutError";
+  constructor(url: string, timeoutMs: number, service = "Upstream") {
+    super(`${service} API request timed out after ${timeoutMs}ms: ${url}`);
+    this.name = "UpstreamTimeoutError";
     this.url = url;
     this.timeoutMs = timeoutMs;
+    this.service = service;
+  }
+}
+
+export function isTransientUpstreamError(error: unknown): boolean {
+  if (
+    error instanceof UpstreamTimeoutError ||
+    error instanceof UpstreamRateLimitError ||
+    error instanceof UpstreamUnexpectedResponseError
+  ) {
+    return true;
+  }
+  if (error instanceof UpstreamApiError) {
+    return error.status >= 500 || error.status === 403;
+  }
+  return error instanceof TypeError;
+}
+
+export class GamigeApiError extends UpstreamApiError {
+  constructor(message: string, status: number, url: string, bodySnippet = "") {
+    super(message, status, url, bodySnippet, "Gamige");
+    this.name = "GamigeApiError";
+  }
+}
+
+export class GamigeRateLimitError extends UpstreamRateLimitError {
+  constructor(url: string, retryAfterSeconds?: number, bodySnippet = "") {
+    super(url, retryAfterSeconds, bodySnippet, "Gamige");
+    this.name = "GamigeRateLimitError";
+  }
+}
+
+export class GamigeUnexpectedResponseError extends UpstreamUnexpectedResponseError {
+  constructor(
+    message: string,
+    status: number,
+    url: string,
+    contentType = "",
+    bodySnippet = "",
+  ) {
+    super(message, status, url, contentType, bodySnippet, "Gamige");
+    this.name = "GamigeUnexpectedResponseError";
+  }
+}
+
+export class GamigeTimeoutError extends UpstreamTimeoutError {
+  constructor(url: string, timeoutMs: number) {
+    super(url, timeoutMs, "Gamige");
+    this.name = "GamigeTimeoutError";
+  }
+}
+
+export class DazogeApiError extends UpstreamApiError {
+  constructor(message: string, status: number, url: string, bodySnippet = "") {
+    super(message, status, url, bodySnippet, "Dazoge");
+    this.name = "DazogeApiError";
+  }
+}
+
+export class DazogeRateLimitError extends UpstreamRateLimitError {
+  constructor(url: string, retryAfterSeconds?: number, bodySnippet = "") {
+    super(url, retryAfterSeconds, bodySnippet, "Dazoge");
+    this.name = "DazogeRateLimitError";
+  }
+}
+
+export class DazogeUnexpectedResponseError extends UpstreamUnexpectedResponseError {
+  constructor(
+    message: string,
+    status: number,
+    url: string,
+    contentType = "",
+    bodySnippet = "",
+  ) {
+    super(message, status, url, contentType, bodySnippet, "Dazoge");
+    this.name = "DazogeUnexpectedResponseError";
+  }
+}
+
+export class DazogeTimeoutError extends UpstreamTimeoutError {
+  constructor(url: string, timeoutMs: number) {
+    super(url, timeoutMs, "Dazoge");
+    this.name = "DazogeTimeoutError";
   }
 }

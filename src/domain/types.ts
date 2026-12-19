@@ -1,3 +1,29 @@
+import type { DataSource } from "./store-registry.js";
+
+export type SourceStatus = "ok" | "skipped" | "error";
+
+export interface SourceStatusMap {
+  gamige: SourceStatus;
+  dazoge: SourceStatus;
+}
+
+export interface ProductUrls {
+  gamige?: string;
+  dazoge?: string;
+}
+
+export interface PriceConflictEntry {
+  source: DataSource;
+  price: number;
+  oldPrice: number | null;
+}
+
+export interface PriceConflictSummary {
+  store: string;
+  prices: PriceConflictEntry[];
+  note: string;
+}
+
 export interface StorePriceEntry {
   store: string;
   price: number;
@@ -5,6 +31,8 @@ export interface StorePriceEntry {
   discountAmount: number | null;
   discountPercent: number | null;
   deltaFromCheapest: number;
+  sources: DataSource[];
+  priceConflict?: boolean;
 }
 
 export interface StorePriceSummary {
@@ -32,7 +60,9 @@ export interface FormattedProduct {
   category: string | null;
   storeType: string | null;
   barcode: string | null;
-  gamigeUrl: string;
+  url: string;
+  urls: ProductUrls;
+  sources: DataSource[];
   image: string | null;
   priceTrend: string | null;
   cheapestStore: StorePriceSummary | null;
@@ -40,6 +70,8 @@ export interface FormattedProduct {
   storeSpread: PriceSpread | null;
   bestDiscount: BestDiscount | null;
   prices: StorePriceEntry[];
+  partialStorePrices?: boolean;
+  priceConflicts?: PriceConflictSummary[];
 }
 
 export interface CompareStoreDetail {
@@ -52,6 +84,8 @@ export interface CompareStoreDetail {
   inStock: boolean;
   url: string | null;
   tradeInPrice: number | null;
+  sources: DataSource[];
+  priceConflict?: boolean;
 }
 
 export interface FormattedCompareResult {
@@ -62,7 +96,9 @@ export interface FormattedCompareResult {
     category: string | null;
     storeType: string | null;
     barcode: string | null;
-    gamigeUrl: string;
+    url: string;
+    urls: ProductUrls;
+    sources: DataSource[];
     image: string | null;
     priceTrend: string | null;
   };
@@ -74,7 +110,10 @@ export interface FormattedCompareResult {
     savingsAmount: number;
     savingsPercent: number;
   } | null;
+  priceConflicts: PriceConflictSummary[];
   stores: CompareStoreDetail[];
+  sourceStatus?: SourceStatusMap;
+  warnings?: string[];
 }
 
 export interface NormalizedNutritionValues {

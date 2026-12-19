@@ -10,6 +10,7 @@ import {
   GamigeRateLimitError,
   GamigeTimeoutError,
   GamigeUnexpectedResponseError,
+  isTransientUpstreamError,
 } from "./errors.js";
 import type {
   GamigeBarcodeResponse,
@@ -54,27 +55,13 @@ export interface GamigeClientOptions {
 }
 
 const DEFAULT_BASE_URL = "https://gamige.com";
-const DEFAULT_USER_AGENT = "gamige-mcp/0.1.0 (+https://gamige.com)";
+const DEFAULT_USER_AGENT = "Gamige/0.1.0 (+https://gamige.com)";
 const DEFAULT_TIMEOUT_MS = 8_000;
 const DEFAULT_FUEL_WARMUP_MAX_RETRIES = 3;
 const DEFAULT_FUEL_WARMUP_RETRY_DELAY_MS = 1_500;
 
 function sanitizeSnippet(text: string, maxLength = 200): string {
   return text.replace(/\s+/g, " ").trim().slice(0, maxLength);
-}
-
-function isTransientUpstreamError(error: unknown): boolean {
-  if (
-    error instanceof GamigeTimeoutError ||
-    error instanceof GamigeRateLimitError ||
-    error instanceof GamigeUnexpectedResponseError
-  ) {
-    return true;
-  }
-  if (error instanceof GamigeApiError) {
-    return error.status >= 500 || error.status === 403;
-  }
-  return error instanceof TypeError;
 }
 
 const DEFAULT_CACHE_TTLS: CacheTtlConfig = {
@@ -271,7 +258,7 @@ export class GamigeApiClient {
 
   async search(params: GamigeSearchParams = {}): Promise<GamigeSearchResponse> {
     const query = buildSearchQuery(params);
-    const cacheKey = `search:${query.toString()}`;
+    const cacheKey = `gamige:search:${query.toString()}`;
     return this.withCache(cacheKey, this.ttls.search, () =>
       this.fetchJson<GamigeSearchResponse>("/api/search", query),
     );
@@ -283,7 +270,7 @@ export class GamigeApiClient {
     if (normalized) {
       query.set("storeType", normalized);
     }
-    const cacheKey = `categories:${normalized || "default"}`;
+    const cacheKey = `gamige:categories:${normalized || "default"}`;
     return this.withCache(cacheKey, this.ttls.categories, () =>
       this.fetchJson<GamigeCategoryCountsResponse>("/api/search/category-counts", query),
     );
@@ -291,7 +278,7 @@ export class GamigeApiClient {
 
   async getTopSavings(lang: GamigeLang = "ka"): Promise<GamigeTopSavingsResponse> {
     const query = new URLSearchParams({ lang });
-    const cacheKey = `top-savings:${lang}`;
+    const cacheKey = `gamige:top-savings:${lang}`;
     return this.withCache(cacheKey, this.ttls.topSavings, () =>
       this.fetchJson<GamigeTopSavingsResponse>("/api/search/top-savings", query),
     );
@@ -299,7 +286,7 @@ export class GamigeApiClient {
 
   async lookupBarcode(code: string): Promise<GamigeBarcodeResponse> {
     const trimmed = code.trim();
-    const cacheKey = `barcode:${trimmed}`;
+    const cacheKey = `gamige:barcode:${trimmed}`;
     return this.withCache(cacheKey, this.ttls.barcode, async () => {
       try {
         return await this.fetchJson<GamigeBarcodeResponse>(
@@ -320,7 +307,7 @@ export class GamigeApiClient {
   ): Promise<GamigeCompareResponse> {
     const trimmed = id.trim();
     const query = new URLSearchParams({ lang });
-    const cacheKey = `compare:${trimmed}:${lang}`;
+    const cacheKey = `gamige:compare:${trimmed}:${lang}`;
     return this.withCache(cacheKey, this.ttls.compare, () =>
       this.fetchJson<GamigeCompareResponse>(
         `/api/compare/${encodeURIComponent(trimmed)}`,
@@ -331,7 +318,7 @@ export class GamigeApiClient {
 
   async getProductUrls(id: string): Promise<GamigeProductUrlsResponse> {
     const trimmed = id.trim();
-    const cacheKey = `product-urls:${trimmed}`;
+    const cacheKey = `gamige:product-urls:${trimmed}`;
     return this.withCache(cacheKey, this.ttls.productUrls, () =>
       this.fetchJson<GamigeProductUrlsResponse>(
         `/api/product/${encodeURIComponent(trimmed)}/urls`,
@@ -357,7 +344,7 @@ export class GamigeApiClient {
 
   async getProductAnalysis(barcode: string): Promise<NormalizedNutritionAnalysis> {
     const trimmed = barcode.trim();
-    const cacheKey = `analysis:barcode:${trimmed}`;
+    const cacheKey = `gamige:analysis:barcode:${trimmed}`;
     const cached = await this.cache.get<NormalizedNutritionAnalysis>(cacheKey);
     if (cached !== undefined) {
       return cached;
@@ -376,7 +363,7 @@ export class GamigeApiClient {
 
   async getAnalysisByName(name: string): Promise<NormalizedNutritionAnalysis> {
     const trimmed = name.trim();
-    const cacheKey = `analysis:name:${trimmed.toLowerCase()}`;
+    const cacheKey = `gamige:analysis:name:${trimmed.toLowerCase()}`;
     const cached = await this.cache.get<NormalizedNutritionAnalysis>(cacheKey);
     if (cached !== undefined) {
       return cached;
@@ -446,7 +433,7 @@ export class GamigeApiClient {
   }
 
   async getFuelPrices(): Promise<GamigeFuelResponse> {
-    const cacheKey = "fuel:all";
+    const cacheKey = "gamige:fuel:all";
     const cached = await this.cache.get<GamigeFuelResponse>(cacheKey);
     if (cached !== undefined) {
       return cached;
@@ -454,27 +441,40 @@ export class GamigeApiClient {
 
     let lastResponse: GamigeFuelResponse = { prices: [], warming_up: true };
 
-    for (let attempt = 0; attempt <= this.fuelWarmupMaxRetries; attempt += 1) {
-      const response = await this.fetchJson<GamigeFuelResponse>("/api/fuel");
-      lastResponse = response;
+    try {
+      for (let attempt = 0; attempt <= this.fuelWarmupMaxRetries; attempt += 1) {
+        const response = await this.fetchJson<GamigeFuelResponse>("/api/fuel");
+        lastResponse = response;
 
-      if (response.warming_up !== true) {
-        if (Array.isArray(response.prices) && response.prices.length > 0) {
-          await this.cache.set(cacheKey, response, this.ttls.fuel);
+        if (response.warming_up !== true) {
+          if (Array.isArray(response.prices) && response.prices.length > 0) {
+            await this.cache.set(cacheKey, response, this.ttls.fuel);
+          }
+          return response;
         }
-        return response;
+
+        if (attempt < this.fuelWarmupMaxRetries) {
+          await this.sleepFn(this.fuelWarmupRetryDelayMs);
+        }
       }
 
-      if (attempt < this.fuelWarmupMaxRetries) {
-        await this.sleepFn(this.fuelWarmupRetryDelayMs);
+      return lastResponse;
+    } catch (error) {
+      if (isTransientUpstreamError(error) && this.cache.getStale) {
+        const stale = await this.cache.getStale<GamigeFuelResponse>(cacheKey);
+        if (stale !== undefined) {
+          console.warn(
+            `[gamige-client] serving stale cache for ${cacheKey} after upstream error: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return stale;
+        }
       }
+      throw error;
     }
-
-    return lastResponse;
   }
 
   async getMobileOperators(): Promise<GamigeMobileOperatorsResponse> {
-    const cacheKey = "mobile-operators:all";
+    const cacheKey = "gamige:mobile-operators:all";
     return this.withCache(cacheKey, this.ttls.mobileOperators, () =>
       this.fetchJson<GamigeMobileOperatorsResponse>("/api/mobile-operators"),
     );
@@ -499,7 +499,7 @@ export class GamigeApiClient {
 
     const roundedLat = params.lat.toFixed(4);
     const roundedLng = params.lng.toFixed(4);
-    const cacheKey = `branches:${roundedLat}:${roundedLng}:${params.store?.trim().toLowerCase() ?? ""}:${params.kind ?? ""}:${params.limit ?? ""}`;
+    const cacheKey = `gamige:branches:${roundedLat}:${roundedLng}:${params.store?.trim().toLowerCase() ?? ""}:${params.kind ?? ""}:${params.limit ?? ""}`;
 
     return this.withCache(cacheKey, this.ttls.branches, () =>
       this.fetchJson<GamigeBranchesResponse>("/api/stores/branches", query),

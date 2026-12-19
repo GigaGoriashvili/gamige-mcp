@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NoopCacheStore } from "../../src/cache/cache-store.js";
+import { DazogeApiClient } from "../../src/client/dazoge-client.js";
 import { GamigeApiClient } from "../../src/client/gamige-client.js";
 import { createGamigeMcpServer } from "../../src/mcp/server.js";
 
@@ -31,7 +32,7 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     }
   });
 
-  async function setup(fetchImpl: typeof fetch) {
+  async function setup(fetchImpl: typeof fetch, dazogeFetch?: typeof fetch) {
     const apiClient = new GamigeApiClient({
       cache: new NoopCacheStore(),
       fetchFn: fetchImpl,
@@ -39,7 +40,13 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       fuelWarmupMaxRetries: 2,
       fuelWarmupRetryDelayMs: 0,
     });
-    const mcpServer = createGamigeMcpServer(apiClient);
+    const dazogeClient = dazogeFetch
+      ? new DazogeApiClient({
+          cache: new NoopCacheStore(),
+          fetchFn: dazogeFetch,
+        })
+      : null;
+    const mcpServer = createGamigeMcpServer(apiClient, { dazogeClient });
     const mcpClient = new Client({ name: "test-client", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
@@ -53,10 +60,10 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       await mcpServer.close();
     });
 
-    return { mcpClient, apiClient };
+    return { mcpClient, apiClient, dazogeClient };
   }
 
-  it("lists all 9 tools and instructs calling get_categories in search_products description", async () => {
+  it("lists all 10 tools and includes disclaimers on gamige-only tools", async () => {
     const { mcpClient } = await setup(vi.fn<typeof fetch>());
     const { tools } = await mcpClient.listTools();
 
@@ -69,13 +76,43 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       "get_mobile_tariffs",
       "get_product_nutrition",
       "get_top_discounts",
+      "list_stores",
       "lookup_barcode",
       "search_products",
     ]);
 
     const searchTool = tools.find((t) => t.name === "search_products");
     expect(searchTool?.description).toContain("get_categories");
+    expect(searchTool?.description).toContain("list_stores");
     expect(searchTool?.description).toContain("grocery");
+
+    for (const gamigeOnly of [
+      "get_top_discounts",
+      "get_categories",
+      "get_product_nutrition",
+      "get_fuel_prices",
+      "get_mobile_tariffs",
+      "find_nearest_branches",
+    ]) {
+      const tool = tools.find((t) => t.name === gamigeOnly);
+      expect(tool?.description).toContain("exclusively from gamige.com");
+    }
+  });
+
+  it("handles list_stores filtering by sector and source", async () => {
+    const { mcpClient } = await setup(vi.fn<typeof fetch>());
+    const res = parseToolJson(
+      await mcpClient.callTool({
+        name: "list_stores",
+        arguments: { sector: "alcohol" },
+      }),
+    );
+    expect(res.count).toBe(2);
+    const stores = res.stores as Array<{ canonicalName: string }>;
+    expect(stores.map((s) => s.canonicalName)).toEqual([
+      "ალკორიუმი",
+      "8000 მოსავალი",
+    ]);
   });
 
   it("handles search_products with sorted prices, cheapest store, and discounts", async () => {
@@ -110,7 +147,8 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     const results = data.results as Array<Record<string, unknown>>;
     expect(results).toHaveLength(1);
     expect(results[0]?.cheapestStore).toEqual({ store: "Kontakt", price: 29.99 });
-    expect(results[0]?.gamigeUrl).toBe("https://gamige.com/p/eta-milk-frother-11338644");
+    expect(results[0]?.url).toBe("https://gamige.com/p/eta-milk-frother-11338644");
+    expect(results[0]?.sources).toEqual(["gamige"]);
   });
 
   it("handles compare_product_prices with URLs and tolerates /urls 404", async () => {
@@ -156,9 +194,9 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     });
     const data1 = parseToolJson(res1);
     const stores1 = data1.stores as Array<Record<string, unknown>>;
-    expect(stores1[0]).toMatchObject({ store: "Agrohub", price: 12.95, url: null });
+    expect(stores1[0]).toMatchObject({ store: "აგროჰაბი", price: 12.95, url: null });
     expect(stores1[1]).toMatchObject({
-      store: "Goodwill",
+      store: "გუდვილი",
       price: 26.25,
       url: "https://goodwill.ge/ka/products/8419",
     });
@@ -280,6 +318,8 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       await mcpClient.callTool({ name: "get_top_discounts", arguments: { limit: 1 } }),
     );
     expect(discounts.count).toBe(1);
+    expect(discounts.source).toBe("gamige");
+    expect(String(discounts.coverageNote)).toContain("gamige.com");
 
     const cats = parseToolJson(
       await mcpClient.callTool({
@@ -288,6 +328,8 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       }),
     );
     expect(cats.totalProducts).toBe(500);
+    expect(cats.source).toBe("gamige");
+    expect(String(cats.coverageNote)).toContain("gamige.com");
     expect((cats.categories as Array<Record<string, unknown>>)[0]?.key).toBe("ტელეფონები");
   });
 
@@ -325,6 +367,8 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     );
     expect(fallbackOk.found).toBe(true);
     expect(fallbackOk.source).toBe("name");
+    expect(fallbackOk.sourcePlatform).toBe("gamige");
+    expect(String(fallbackOk.coverageNote)).toContain("gamige.com");
     expect(fallbackOk.nutrition).toBeNull();
 
     const forbidden = await mcpClient.callTool({
@@ -401,12 +445,16 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       await mcpClient.callTool({ name: "get_fuel_prices", arguments: { fuel_type: "პრემიუმი" } }),
     );
     expect(fuel.count).toBe(2);
+    expect(fuel.source).toBe("gamige");
+    expect(String(fuel.coverageNote)).toContain("gamige.com");
     expect((fuel.cheapest as Record<string, unknown>).company).toBe("Portal");
 
     const mobile = parseToolJson(
       await mcpClient.callTool({ name: "get_mobile_tariffs", arguments: { operator: "Silknet" } }),
     );
     expect(mobile.count).toBe(1);
+    expect(mobile.source).toBe("gamige");
+    expect(String(mobile.coverageNote)).toContain("gamige.com");
 
     const branches = parseToolJson(
       await mcpClient.callTool({
@@ -415,6 +463,83 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       }),
     );
     expect(branches.count).toBe(1);
+    expect(branches.source).toBe("gamige");
+    expect(String(branches.coverageNote)).toContain("gamige.com");
     expect((branches.branches as Array<Record<string, unknown>>)[0]?.store).toBe("Wissol");
+  });
+
+  it("translates Georgian store filter in find_nearest_branches to gamige store name", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        branches: [
+          {
+            store: "2 Nabiji",
+            name: "2 Nabiji Saburtalo",
+            lat: 41.72,
+            lng: 44.75,
+            address: "Pekini 10",
+            distanceKm: 0.4,
+          },
+        ],
+      }),
+    );
+
+    const { mcpClient } = await setup(fetchMock);
+    const res = parseToolJson(
+      await mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.72, lng: 44.75, store: "ორი ნაბიჯი" },
+      }),
+    );
+
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("store=2+Nabiji");
+    expect((res.branches as Array<Record<string, unknown>>)[0]?.store).toBe("ორი ნაბიჯი");
+  });
+
+  it("aggregates search_products, compare_product_prices, and lookup_barcode with dazogeClient", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "101",
+            name: "სანტე რძე 3.2% 1ლ",
+            barcode: "4860051003018",
+            prices: { Carrefour: 5.8 },
+            slug: "sante-milk",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 10,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        q: "რძე",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "სანტე-რძე 3.2% 1ლ",
+            price: 539,
+            old_price: 595,
+            store: { name: "გვირილა" },
+            href: "/product/4860051003018/sante",
+          },
+        ],
+      }),
+    );
+
+    const { mcpClient } = await setup(gamigeFetch, dazogeFetch);
+    const res = parseToolJson(
+      await mcpClient.callTool({
+        name: "search_products",
+        arguments: { q: "რძე" },
+      }),
+    );
+    expect(res.sources).toEqual(["gamige", "dazoge"]);
+    const results = res.results as Array<Record<string, unknown>>;
+    expect(results[0]?.sources).toEqual(["gamige", "dazoge"]);
+    expect(results[0]?.cheapestStore).toEqual({ store: "გვირილა", price: 5.39 });
   });
 });
