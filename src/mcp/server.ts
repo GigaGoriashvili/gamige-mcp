@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { DazogeApiClient } from "../client/dazoge-client.js";
 import type { GamigeApiClient } from "../client/gamige-client.js";
 import { PriceAggregatorService } from "../domain/aggregator.js";
+import { getServerIcons } from "./icon.js";
 import { registerCompareProductPricesTool } from "./tools/compare-product-prices.js";
 import { registerFindNearestBranchesTool } from "./tools/find-nearest-branches.js";
 import { registerGetCategoriesTool } from "./tools/get-categories.js";
@@ -15,19 +16,27 @@ import { registerSearchProductsTool } from "./tools/search-products.js";
 
 export interface GamigeMcpServerOptions {
   name?: string;
+  title?: string;
   version?: string;
   baseUrl?: string;
   dazogeClient?: DazogeApiClient | null;
   dazogeBaseUrl?: string;
+  iconUrl?: string;
 }
 
 export function createGamigeMcpServer(
   client: GamigeApiClient,
   options: GamigeMcpServerOptions = {},
 ): McpServer {
+  const serverName = options.name ?? "Gamige";
   const server = new McpServer({
-    name: options.name ?? "Gamige",
+    name: serverName,
+    title: options.title ?? serverName,
     version: options.version ?? "0.1.0",
+    description:
+      "Georgian retail price aggregator across gamige.com and dazoge.info.",
+    websiteUrl: "https://gamige.com",
+    icons: getServerIcons(options.iconUrl ?? process.env.MCP_ICON_URL),
   });
 
   const baseUrl = options.baseUrl ?? client.baseUrl;

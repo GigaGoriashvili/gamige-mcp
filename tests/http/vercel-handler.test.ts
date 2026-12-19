@@ -106,9 +106,18 @@ describe("Vercel /api/mcp stateless handler", () => {
     });
     expect(initRes.status).toBe(200);
     const initJson = (await initRes.json()) as {
-      result: { serverInfo: { name: string } };
+      result: {
+        serverInfo: {
+          name: string;
+          icons?: Array<{ src: string; mimeType?: string }>;
+        };
+      };
     };
     expect(initJson.result.serverInfo.name).toBe("Gamige");
+    expect(initJson.result.serverInfo.icons?.[0]?.mimeType).toBe("image/svg+xml");
+    expect(initJson.result.serverInfo.icons?.[0]?.src).toMatch(
+      /^data:image\/svg\+xml;base64,/,
+    );
 
     // Authenticated GET and DELETE -> 405 Method Not Allowed
     for (const method of ["GET", "DELETE"]) {
