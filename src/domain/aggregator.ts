@@ -449,6 +449,9 @@ export function mergeStorePrices(
 }
 
 const GAMIGE_OVERFETCH_LIMIT = 200;
+const DAZOGE_OVERFETCH_BATCH1_PAGES = [2, 3, 4, 5, 6] as const;
+const DAZOGE_OVERFETCH_BATCH2_PAGES = [7, 8, 9, 10] as const;
+const DAZOGE_OVERFETCH_MAX_ITEMS = 240;
 
 function normalizeSearchText(text: string): string {
   return text
@@ -979,12 +982,15 @@ export class PriceAggregatorService {
       shouldQueryGamige &&
       (Boolean(trimmedQuery) || sort === "unit_price_asc") &&
       page * limit <= GAMIGE_OVERFETCH_LIMIT;
+    const shouldOverfetchDazoge =
+      shouldQueryDazoge && sort !== "popular" && page * limit <= DAZOGE_OVERFETCH_MAX_ITEMS;
 
     const queryVariants = trimmedQuery ? expandDecimalQueryVariants(trimmedQuery) : [];
     const gamigeFetchLimit = shouldOverfetchGamige
       ? Math.max(limit, GAMIGE_OVERFETCH_LIMIT)
       : limit;
     const gamigeFetchPage = shouldOverfetchGamige ? 1 : page;
+    const dazogeFetchPage = shouldOverfetchDazoge ? 1 : page;
 
     const sourceStatus: SourceStatusMap = {
       gamige: shouldQueryGamige ? "ok" : "skipped",
@@ -1014,7 +1020,7 @@ export class PriceAggregatorService {
         ? queryVariants.map((variant) =>
             this.dazogeClient!.search({
               q: variant,
-              page,
+              page: dazogeFetchPage,
               store: resolvedStore?.dazogeSlug ?? undefined,
             }),
           )
@@ -1114,6 +1120,59 @@ export class PriceAggregatorService {
 
     if (queriedCount > 0 && failedCount === queriedCount) {
       throw firstError ?? new Error("All upstream product search sources failed");
+    }
+
+    // Batched multi-page over-fetch for dazoge.info (API has no sort or limit parameter).
+    if (
+      shouldOverfetchDazoge &&
+      this.dazogeClient &&
+      sourceStatus.dazoge === "ok" &&
+      dazogeHasMore &&
+      queryVariants.length === 1
+    ) {
+      const dazogeQuery = queryVariants[0]!;
+      const fetchDazogeBatch = async (
+        pages: readonly number[],
+      ): Promise<{ hasMore: boolean; lastHadItems: boolean }> => {
+        const settledBatch = await Promise.allSettled(
+          pages.map((p) =>
+            this.dazogeClient!.search({
+              q: dazogeQuery,
+              page: p,
+              store: resolvedStore?.dazogeSlug ?? undefined,
+            }),
+          ),
+        );
+        let lastFulfilledHasMore = false;
+        let lastFulfilledHadItems = false;
+        for (const settled of settledBatch) {
+          if (settled.status === "fulfilled" && settled.value) {
+            const items = settled.value.items ?? [];
+            for (const item of items) {
+              const key = extractDazogeProductId(item.href) ?? item.href;
+              if (!seenDazogeKeys.has(key)) {
+                seenDazogeKeys.add(key);
+                dazogeItems.push(item);
+              }
+            }
+            lastFulfilledHasMore = Boolean(settled.value.hasMore);
+            lastFulfilledHadItems = items.length > 0;
+          }
+        }
+        return { hasMore: lastFulfilledHasMore, lastHadItems: lastFulfilledHadItems };
+      };
+
+      const batch1 = await fetchDazogeBatch(DAZOGE_OVERFETCH_BATCH1_PAGES);
+      dazogeHasMore = batch1.hasMore && batch1.lastHadItems;
+
+      if (
+        dazogeHasMore &&
+        (sort === "price_asc" || sort === "unit_price_asc") &&
+        !storeRaw
+      ) {
+        const batch2 = await fetchDazogeBatch(DAZOGE_OVERFETCH_BATCH2_PAGES);
+        dazogeHasMore = batch2.hasMore && batch2.lastHadItems;
+      }
     }
 
     // Filter dazoge items by sector when storeType is specified (API ignores type param).
@@ -1302,8 +1361,8 @@ export class PriceAggregatorService {
     }
 
     const applyRelevanceTiering = Boolean(trimmedQuery) && applyGamigeRelevance;
-    const relevanceTier = (item: FormattedProduct): 0 | 1 =>
-      (scoreMap.get(item) ?? 0) >= 2 ? 1 : 0;
+    const relevanceTier = (item: FormattedProduct): 0 | 1 | 2 | 3 =>
+      scoreMap.get(item) ?? 0;
 
     if (sort === "price_asc") {
       combined.sort((a, b) => {
@@ -1317,13 +1376,21 @@ export class PriceAggregatorService {
         );
       });
     } else if (sort === "unit_price_asc") {
-      const topTierWithUnit = applyRelevanceTiering
-        ? combined.filter((item) => relevanceTier(item) === 1 && item.unitPrice !== null)
-        : [];
-      const familySample =
-        topTierWithUnit.length > 0
-          ? topTierWithUnit
-          : combined.filter((item) => item.unitPrice !== null);
+      const itemsWithUnit = combined.filter((item) => item.unitPrice !== null);
+      let familySample = itemsWithUnit;
+      if (applyRelevanceTiering && itemsWithUnit.length > 0) {
+        let maxScore = 0;
+        for (const item of itemsWithUnit) {
+          const s = relevanceTier(item);
+          if (s > maxScore) maxScore = s;
+        }
+        const highestTierWithUnit = itemsWithUnit.filter(
+          (item) => relevanceTier(item) === maxScore,
+        );
+        if (highestTierWithUnit.length > 0) {
+          familySample = highestTierWithUnit;
+        }
+      }
 
       let measureCount = 0;
       let countCount = 0;
@@ -1378,12 +1445,13 @@ export class PriceAggregatorService {
     if (sourceStatus.gamige === "ok") activeSources.push("gamige");
     if (sourceStatus.dazoge === "ok") activeSources.push("dazoge");
 
-    const offset = shouldOverfetchGamige ? (page - 1) * limit : 0;
-    const sliced = shouldOverfetchGamige
+    const shouldSliceByOffset = shouldOverfetchGamige || shouldOverfetchDazoge;
+    const offset = shouldSliceByOffset ? (page - 1) * limit : 0;
+    const sliced = shouldSliceByOffset
       ? combined.slice(offset, offset + limit)
       : combined.slice(0, limit);
     const total = Math.max(gamigeTotal + dazogeStandalone.length, combined.length);
-    const hasMore = shouldOverfetchGamige
+    const hasMore = shouldSliceByOffset
       ? gamigeHasMore || dazogeHasMore || combined.length > offset + limit
       : gamigeHasMore || dazogeHasMore || combined.length > limit;
 

@@ -937,4 +937,157 @@ describe("PriceAggregatorService", () => {
     expect(new URL(String(gamigeFetch.mock.calls[1]![0])).searchParams.get("page")).toBe("2");
     expect(res.results.map((r) => r.id)).toEqual(["m1", "m2"]);
   });
+
+  it("ranks exact whole-word matches (3) ahead of prefix/genitive (2) and stem (1) on unit_price_asc", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "cookie",
+            name: "ბრინჯის ორცხობილა Sonko 16*130გ",
+            prices: { Europroduct: 4.49 },
+            slug: "sonko",
+            storeType: "grocery",
+          },
+          {
+            id: "stem-item",
+            name: "ბრინჯოვანი ფაფა 500გ",
+            prices: { SPAR: 2.9 },
+            slug: "porridge",
+            storeType: "grocery",
+          },
+          {
+            id: "rice-real",
+            name: "ბრინჯი გრძელი 1კგ",
+            prices: { "2 Nabiji": 2.3 },
+            slug: "rice-1kg",
+            storeType: "grocery",
+          },
+          {
+            id: "rice-basmati",
+            name: "ბრინჯი ბასმათი 1კგ",
+            prices: { "2 Nabiji": 4.29 },
+            slug: "basmati",
+            storeType: "grocery",
+          },
+        ],
+        total: 4,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "ბრინჯი", page: 1, items: [], hasMore: false }),
+    );
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "ბრინჯი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+
+    expect(res.results.map((r) => r.id)).toEqual([
+      "rice-real",
+      "rice-basmati",
+      "cookie",
+      "stem-item",
+    ]);
+    // Ensure ERP carton 16*130გ parsed as 130g (4.49 / 1.3 = 3.45 ₾/100გრ), not 2080g
+    expect(res.results[2]?.unitPrice).toEqual({
+      price: 3.45,
+      unit: "100g",
+      label: "3.45 ₾/100გრ",
+    });
+  });
+
+  it("batches multi-page dazoge over-fetching on unit_price_asc and tolerates single-page failures", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "g-zoge",
+            name: 'ბრინჯი გრძელი "ზოგე" 1კგ',
+            prices: { "2 Nabiji": 2.3 },
+            slug: "zoge-1kg",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const page = Number(new URL(String(input)).searchParams.get("page") ?? "1");
+      if (page === 5) {
+        return new Response("Server Error", { status: 500 });
+      }
+      if (page === 3) {
+        return jsonResp({
+          q: "ბრინჯი",
+          page,
+          hasMore: true,
+          items: [
+            {
+              name: "ბრინჯი გრძელი 800 გრ /ივერია/",
+              price: 249,
+              old_price: 395,
+              store: { name: "ლიბრე" },
+              href: "/product/4860101990275/iveria",
+            },
+          ],
+        });
+      }
+      if (page === 9) {
+        return jsonResp({
+          q: "ბრინჯი",
+          page,
+          hasMore: false,
+          items: [
+            {
+              name: "ბრინჯი გრძელმარცვლიანი 900 გ N1",
+              price: 230,
+              old_price: 0,
+              store: { name: "ლიბრე" },
+              href: "/product/22080370/n1-rice",
+            },
+          ],
+        });
+      }
+      return jsonResp({
+        q: "ბრინჯი",
+        page,
+        hasMore: page < 9,
+        items: [
+          {
+            name: `ბრინჯი ძვირიანი პ-${page} 1კგ`,
+            price: 900 + page * 10,
+            old_price: 0,
+            store: { name: "ნიკორა" },
+            href: `/product/nikora_P${page}/expensive`,
+          },
+        ],
+      });
+    });
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "ბრინჯი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+      limit: 5,
+    });
+
+    expect(dazogeFetch).toHaveBeenCalledTimes(10); // page 1 + batch1 (2-6) + batch2 (7-10)
+    expect(res.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok" });
+    expect(res.warnings).toEqual([]);
+    // Top 3 cheapest per 100g: zoge (0.23), N1 (0.26), iveria (0.31)
+    expect(res.results.slice(0, 3).map((r) => r.id)).toEqual([
+      "g-zoge",
+      "dazoge:22080370",
+      "dazoge:4860101990275",
+    ]);
+  });
 });

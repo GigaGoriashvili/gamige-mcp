@@ -70,6 +70,73 @@ describe("unit-price", () => {
     });
   });
 
+  it("treats wholesale ERP asterisk notation and 1-piece case counts as single-unit quantities", () => {
+    expect(parseProductQuantity({ name: "Sonko 16*130გ" })).toMatchObject({
+      unit: "100g",
+      standardUnits: 1.3,
+    });
+    expect(parseProductQuantity({ name: "Alce Nero 12*500 გრ" })).toMatchObject({
+      unit: "100g",
+      standardUnits: 5,
+    });
+    expect(parseProductQuantity({ name: "RISO SCOTTI 10*1კგ" })).toMatchObject({
+      unit: "100g",
+      standardUnits: 10,
+    });
+    expect(parseProductQuantity({ name: "OSHEE 6*750მლ" })).toMatchObject({
+      unit: "1L",
+      standardUnits: 0.75,
+    });
+    expect(
+      parseProductQuantity({ size: "1 ცალი", name: "ოლდ-სპაისი 6x50მლ" }),
+    ).toMatchObject({
+      unit: "1L",
+      standardUnits: 0.05,
+    });
+    expect(
+      parseProductQuantity({ name: "რძე /Ell & Vire/ 3,6% 833076 /1*12 ლ" }),
+    ).toMatchObject({
+      unit: "1L",
+      standardUnits: 1,
+    });
+    expect(parseProductQuantity({ name: "წყალი 0.5*24 ლ" })).toMatchObject({
+      unit: "1L",
+      standardUnits: 0.5,
+    });
+    // Upstream pre-multiplied volume/size overridden by cleaned ERP carton name
+    expect(
+      parseProductQuantity({
+        size: "12 ლ",
+        name: "რძე /Ell & Vire/ 3,6% 833076 /1*12 ლ",
+      }),
+    ).toMatchObject({
+      unit: "1L",
+      standardUnits: 1,
+    });
+    expect(
+      parseProductQuantity({
+        size: "10 კგ",
+        name: "ბრინჯი RISO SCOTTI 10*1კგ",
+      }),
+    ).toMatchObject({
+      unit: "100g",
+      standardUnits: 10,
+    });
+  });
+
+  it("suppresses bogus unit prices for bulk-sack labels priced per kg", () => {
+    expect(
+      computeUnitPrice(2.3, parseProductQuantity({ name: "ბრინჯი გრძელი / 25კგ" })),
+    ).toBeNull();
+    expect(
+      computeUnitPrice(45, parseProductQuantity({ name: "ფქვილი 25კგ" })),
+    ).toEqual({
+      price: 0.18,
+      unit: "100g",
+      label: "0.18 ₾/100გრ",
+    });
+  });
+
   it("parses pharmacy tablets/capsules and ignores mg dosages", () => {
     expect(parseProductQuantity({ name: "ვიტამინი C 30 ტაბლეტი" })).toMatchObject({
       unit: "1tab",

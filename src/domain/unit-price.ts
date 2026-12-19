@@ -104,9 +104,15 @@ function isPrecededByNumberOrLetter(text: string, index: number): boolean {
   return /[0-9a-zA-Zა-ჰ.]/.test(ch);
 }
 
+// Wholesale ERP asterisk carton notation (forward "16*130გ", "10*1კგ" or reversed "1*12 ლ")
+const ERP_CARTON_RE =
+  /\d+(?:\.\d+)?\s*\*\s*\d+(?:\.\d+)?\s*(?:კგ|kg|გრ|გრამი|გრამ|გ|g|ლიტრი|ლიტრ|ლ\.?|l|მლ|ml)(?![ა-ჰa-zA-Z])/i;
+
 // 1. Multipack weight or volume: e.g. "2x500მლ", "6×1.5ლ", "4 x 125გრ"
+// Note: "*" is intentionally excluded because Georgian retail ERP imports use "*"
+// for wholesale carton counts (e.g. "16*130გ", "10*1კგ") while pricing a single unit.
 const MULTIPACK_RE =
-  /(\d+)\s*[x×х*]\s*(\d+(?:\.\d+)?)\s*(კგ|kg|გრ|გრამი|გრამ|გ|g|ლიტრი|ლიტრ|ლ|l|მლ|ml)(?![ა-ჰa-zA-Z])/gi;
+  /(\d+)\s*[x×х]\s*(\d+(?:\.\d+)?)\s*(კგ|kg|გრ|გრამი|გრამ|გ|g|ლიტრი|ლიტრ|ლ|l|მლ|ml)(?![ა-ჰa-zA-Z])/gi;
 
 // 2. Single weight: exclude mg/mcg dosages via unit list & letter lookahead
 const WEIGHT_RE =
@@ -130,32 +136,65 @@ const PIECE_RE =
 function parseFromSingleText(
   rawText: string,
   storeType: string | null | undefined,
+  allowMultipack = true,
 ): ParsedQuantity | null {
-  const text = normalizeText(rawText);
-  if (!text) {
+  const normalized = normalizeText(rawText);
+  if (!normalized) {
     return null;
   }
 
+  // When multipacks are disallowed (e.g. "1 ცალი" SKU whose name carries a case count
+  // like "6x50მლ"), strip the leading count+operator so WEIGHT_RE/VOLUME_RE can match
+  // the single-unit amount without being blocked by the preceding "x".
+  const baseText = allowMultipack
+    ? normalized
+    : normalized.replace(
+        /\d+\s*[x×х]\s*(?=\d+(?:\.\d+)?\s*(?:კგ|kg|გრ|გრამი|გრამ|გ|g|ლიტრი|ლიტრ|ლ\.?|l|მლ|ml)(?![ა-ჰa-zA-Z]))/gi,
+        "",
+      );
+
+  // Normalize reversed ERP carton notation on large units (e.g. "1*12 ლ" -> "1 ლ", "0.5*24 ლ" -> "0.5 ლ").
+  const text = baseText.replace(
+    /(\d+(?:\.\d+)?)\s*\*\s*(\d+(?:\.\d+)?)\s*(კგ|kg|ლიტრი|ლიტრ|ლ\.?|l)(?![ა-ჰa-zA-Z])/gi,
+    (full, leftRaw: string, rightRaw: string, unitTok: string) => {
+      const left = toNumber(leftRaw);
+      const right = toNumber(rightRaw);
+      if (
+        Number.isFinite(left) &&
+        left > 0 &&
+        left <= 5 &&
+        Number.isFinite(right) &&
+        Number.isInteger(right) &&
+        right >= 6
+      ) {
+        return `${leftRaw} ${unitTok}`;
+      }
+      return full;
+    },
+  );
+
   // 1. Multipack weight or volume
-  MULTIPACK_RE.lastIndex = 0;
-  for (const match of text.matchAll(MULTIPACK_RE)) {
-    const idx = match.index ?? 0;
-    if (isPrecededByNumberOrLetter(text, idx)) continue;
-    const count = toNumber(match[1]!);
-    const amount = toNumber(match[2]!);
-    const unitToken = match[3]!;
-    if (!Number.isFinite(count) || count <= 0 || count > 1000) continue;
+  if (allowMultipack) {
+    MULTIPACK_RE.lastIndex = 0;
+    for (const match of text.matchAll(MULTIPACK_RE)) {
+      const idx = match.index ?? 0;
+      if (isPrecededByNumberOrLetter(text, idx)) continue;
+      const count = toNumber(match[1]!);
+      const amount = toNumber(match[2]!);
+      const unitToken = match[3]!;
+      if (!Number.isFinite(count) || count <= 0 || count > 1000) continue;
 
-    const grams = convertWeightAmount(amount, unitToken);
-    if (grams !== null) {
-      const parsed = weightToParsed(count * grams, match[0]);
-      if (parsed) return parsed;
-    }
+      const grams = convertWeightAmount(amount, unitToken);
+      if (grams !== null) {
+        const parsed = weightToParsed(count * grams, match[0]);
+        if (parsed) return parsed;
+      }
 
-    const liters = convertVolumeAmount(amount, unitToken);
-    if (liters !== null) {
-      const parsed = volumeToParsed(count * liters, match[0]);
-      if (parsed) return parsed;
+      const liters = convertVolumeAmount(amount, unitToken);
+      if (liters !== null) {
+        const parsed = volumeToParsed(count * liters, match[0]);
+        if (parsed) return parsed;
+      }
     }
   }
 
@@ -228,11 +267,30 @@ export function parseProductQuantity(input: {
   if (input.size && input.size.trim() !== "") {
     fromSize = parseFromSingleText(input.size, input.storeType);
     if (fromSize && fromSize.unit !== "1pc") {
+      // Upstream sources (e.g. dazoge.info) may pre-multiply ERP carton notation into
+      // `volume` (e.g. "1*12 ლ" -> "12 ლ", "10*1კგ" -> "10 კგ"); prefer the cleaned
+      // single-unit amount from `name` when it is smaller in the same unit.
+      if (input.name && ERP_CARTON_RE.test(normalizeText(input.name))) {
+        const fromName = parseFromSingleText(input.name, input.storeType, false);
+        if (
+          fromName &&
+          fromName.unit === fromSize.unit &&
+          fromSize.standardUnits > fromName.standardUnits
+        ) {
+          return fromName;
+        }
+      }
       return fromSize;
     }
   }
   if (input.name && input.name.trim() !== "") {
-    const fromName = parseFromSingleText(input.name, input.storeType);
+    const isSinglePieceSize =
+      fromSize !== null && fromSize.unit === "1pc" && fromSize.standardUnits === 1;
+    const fromName = parseFromSingleText(
+      input.name,
+      input.storeType,
+      !isSinglePieceSize,
+    );
     if (fromName && (!fromSize || fromName.unit !== "1pc")) {
       return fromName;
     }
@@ -250,6 +308,16 @@ export function computeUnitPrice(
     price <= 0 ||
     !Number.isFinite(quantity.standardUnits) ||
     quantity.standardUnits <= 0
+  ) {
+    return null;
+  }
+
+  // Guard against loose-bulk wholesale-sack labels priced per 1kg
+  // (e.g. "ბრინჯი გრძელი / 25კგ" at 2.30 GEL -> 0.09 GEL/kg).
+  if (
+    quantity.unit === "100g" &&
+    quantity.standardUnits >= 100 &&
+    price / (quantity.standardUnits / 10) < 0.35
   ) {
     return null;
   }
