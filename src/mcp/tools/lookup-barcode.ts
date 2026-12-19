@@ -17,7 +17,7 @@ export function registerLookupBarcodeTool(
     {
       title: "Lookup Product by Barcode",
       description:
-        "Look up a product by its EAN/UPC barcode across both gamige.com and dazoge.info and merge cross-store prices (with canonical Georgian store names, pre-computed standardized `unitPrice`, and direct store links when available). If `priceConflicts` is non-empty, both conflicting active prices are returned so you can advise the user to verify the price in-store. Optionally includes nutrition facts, ingredients, and health scores (nutrition analysis comes from gamige.com only). Optional formatting suggestion (soft guideline, adapt freely): lead with a concise readable summary, then a compact Markdown table including `unitPrice.label` when available.",
+        "Look up a product by its EAN/UPC barcode across both gamige.com and dazoge.info and merge cross-store prices (with canonical Georgian store names, pre-computed standardized `unitPrice`, and direct store links when available). Both gamige.com and dazoge.info are equally reliable sources — do NOT add generic in-store verification disclaimers or blame dazoge.info. Mention verifying in-store ONLY when `priceConflicts` is non-empty, noting neutrally that sources report differing active prices for that store. Optionally includes nutrition facts, ingredients, and health scores (nutrition analysis comes from gamige.com only). Optional formatting suggestion (soft guideline, adapt freely): lead with a concise readable summary, then a compact Markdown table including `unitPrice.label` when available.",
       inputSchema: {
         barcode: z
           .string()

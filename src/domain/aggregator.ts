@@ -127,7 +127,7 @@ export interface PriceAggregatorOptions {
 }
 
 const PRICE_CONFLICT_NOTE =
-  "Different active prices were reported for this store across gamige.com and dazoge.info. Advise the user to verify the final price in-store.";
+  "Different active prices were reported for this store across aggregated sources; verify the final price in-store.";
 
 function normalizePrice(value: number): number {
   return roundMoney(value);
@@ -796,7 +796,6 @@ export class PriceAggregatorService {
       storeSpread: null,
       bestDiscount: merged.bestDiscount,
       prices: merged.priceEntries,
-      partialStorePrices: true,
     };
   }
 

@@ -75,7 +75,6 @@ export interface FormattedProduct {
   storeSpread: PriceSpread | null;
   bestDiscount: BestDiscount | null;
   prices: StorePriceEntry[];
-  partialStorePrices?: boolean;
   priceConflicts?: PriceConflictSummary[];
 }
 

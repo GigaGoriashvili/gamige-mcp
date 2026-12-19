@@ -291,6 +291,8 @@ describe("mergeStorePrices", () => {
     });
     expect(merged.priceConflicts).toHaveLength(1);
     expect(merged.priceConflicts[0]?.store).toBe("კარფური");
+    expect(merged.priceConflicts[0]?.note).not.toContain("dazoge.info");
+    expect(merged.priceConflicts[0]?.note).toContain("aggregated sources");
     expect(merged.priceConflicts[0]?.prices).toEqual([
       { source: "gamige", price: 4.5, oldPrice: null },
       { source: "dazoge", price: 4.1, oldPrice: 4.9 },
@@ -429,7 +431,7 @@ describe("PriceAggregatorService", () => {
     // Standalone dazoge item
     const dazogeItem = result.results[1]!;
     expect(dazogeItem.id).toBe("dazoge:nikora_NKR12345");
-    expect(dazogeItem.partialStorePrices).toBe(true);
+    expect("partialStorePrices" in dazogeItem).toBe(false);
     expect(dazogeItem.barcode).toBeNull();
     expect(dazogeItem.cheapestStore).toEqual({ store: "ლიბრე", price: 4.99 });
   });
