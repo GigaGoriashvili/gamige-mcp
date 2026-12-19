@@ -114,10 +114,20 @@ describe("Vercel /api/mcp stateless handler", () => {
       };
     };
     expect(initJson.result.serverInfo.name).toBe("Gamige");
-    expect(initJson.result.serverInfo.icons?.[0]?.mimeType).toBe("image/svg+xml");
-    expect(initJson.result.serverInfo.icons?.[0]?.src).toMatch(
-      /^data:image\/svg\+xml;base64,/,
-    );
+    const icons = initJson.result.serverInfo.icons ?? [];
+    expect(icons.length).toBeGreaterThanOrEqual(4);
+    expect(icons[0]).toMatchObject({
+      mimeType: "image/png",
+      sizes: ["128x128"],
+    });
+    expect(icons[0]?.src).toMatch(/^https:\/\/.+\/icon\.png$/);
+    expect(
+      icons.some(
+        (icon) =>
+          icon.mimeType === "image/svg+xml" &&
+          /^data:image\/svg\+xml;base64,/.test(icon.src),
+      ),
+    ).toBe(true);
 
     // Authenticated GET and DELETE -> 405 Method Not Allowed
     for (const method of ["GET", "DELETE"]) {

@@ -11,20 +11,53 @@ export const GAMIGE_ICON_DATA_URI = `data:image/svg+xml;base64,${Buffer.from(
   "utf8",
 ).toString("base64")}`;
 
+function resolvePublicBaseUrl(): string {
+  const vercelProd = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  if (vercelProd) {
+    return vercelProd.startsWith("http")
+      ? vercelProd.replace(/\/+$/, "")
+      : `https://${vercelProd.replace(/\/+$/, "")}`;
+  }
+  return "https://gamige-mcp.vercel.app";
+}
+
 export function getServerIcons(customIconUrl?: string): Icon[] {
   const icons: Icon[] = [];
   const trimmedCustom = customIconUrl?.trim();
   if (trimmedCustom) {
     icons.push({
       src: trimmedCustom,
-      mimeType: trimmedCustom.endsWith(".png") ? "image/png" : "image/svg+xml",
+      mimeType: trimmedCustom.toLowerCase().endsWith(".png")
+        ? "image/png"
+        : "image/svg+xml",
       sizes: ["any"],
     });
   }
-  icons.push({
-    src: GAMIGE_ICON_DATA_URI,
-    mimeType: "image/svg+xml",
-    sizes: ["any"],
-  });
+
+  const publicBase = resolvePublicBaseUrl();
+  // Prefer absolute HTTPS raster PNG URLs first — some MCP web clients
+  // block data: URIs or skip SVG icons in connector lists.
+  icons.push(
+    {
+      src: `${publicBase}/icon.png`,
+      mimeType: "image/png",
+      sizes: ["128x128"],
+    },
+    {
+      src: `${publicBase}/icon-64.png`,
+      mimeType: "image/png",
+      sizes: ["64x64"],
+    },
+    {
+      src: `${publicBase}/icon.svg`,
+      mimeType: "image/svg+xml",
+      sizes: ["any"],
+    },
+    {
+      src: GAMIGE_ICON_DATA_URI,
+      mimeType: "image/svg+xml",
+      sizes: ["any"],
+    },
+  );
   return icons;
 }
