@@ -3,6 +3,7 @@ import { NoopCacheStore } from "../../src/cache/cache-store.js";
 import { DazogeApiClient } from "../../src/client/dazoge-client.js";
 import { GamigeApiClient } from "../../src/client/gamige-client.js";
 import {
+  expandDecimalQueryVariants,
   mergeStorePrices,
   PriceAggregatorService,
   scoreDazogeRelevance,
@@ -323,6 +324,19 @@ describe("scoreQueryRelevance", () => {
     expect(scoreQueryRelevance("მგრძნობიარე ცხვირსახოცი", "რძე")).toBe(0);
     expect(scoreQueryRelevance("პატარძეული ყველი", "რძე")).toBe(0);
     expect(scoreQueryRelevance("გრძელი ბრინჯი", "რძე")).toBe(0);
+    // Decimal separator and percent spacing normalization
+    expect(scoreQueryRelevance('რძე "ატენა" 3,2% 1000მლ', "რძე 3.2%")).toBe(3);
+    expect(scoreQueryRelevance("იოგურტი 3,2 %", "3.2%")).toBe(3);
+    expect(scoreDazogeRelevance('რძე "ატენა" 3,2% 1000მლ', "რძე 3.2%")).toBe(2);
+  });
+});
+
+describe("expandDecimalQueryVariants", () => {
+  it("expands decimal numbers between dot and comma while leaving plain queries unchanged", () => {
+    expect(expandDecimalQueryVariants("")).toEqual([]);
+    expect(expandDecimalQueryVariants("რძე")).toEqual(["რძე"]);
+    expect(expandDecimalQueryVariants("რძე 3.2%")).toEqual(["რძე 3.2%", "რძე 3,2%"]);
+    expect(expandDecimalQueryVariants("რძე 3,2%")).toEqual(["რძე 3,2%", "რძე 3.2%"]);
   });
 });
 
@@ -681,7 +695,7 @@ describe("PriceAggregatorService", () => {
       limit: 10,
     });
     const gamigeUrl = new URL(String(gamigeFetch.mock.calls[0]![0]));
-    expect(gamigeUrl.searchParams.get("limit")).toBe("100");
+    expect(gamigeUrl.searchParams.get("limit")).toBe("200");
     expect(gamigeUrl.searchParams.get("sort")).toBe("price_asc");
     expect(priceAsc.results.map((r) => r.id)).toEqual(["3", "4", "5", "6", "1"]);
 
@@ -695,7 +709,7 @@ describe("PriceAggregatorService", () => {
     });
     const unitUrl = new URL(String(gamigeFetch.mock.calls[1]![0]));
     expect(unitUrl.searchParams.get("sort")).toBe("price_asc");
-    expect(unitUrl.searchParams.get("limit")).toBe("100");
+    expect(unitUrl.searchParams.get("limit")).toBe("200");
     expect(unitAsc.results.map((r) => r.id)).toEqual(["5", "6", "4", "3", "1"]);
   });
 
@@ -767,5 +781,160 @@ describe("PriceAggregatorService", () => {
     expect(res.hints).toHaveLength(2);
     expect(res.hints[0]).toContain("unit_price_asc");
     expect(res.hints[1]).toContain("dazoge.info");
+  });
+
+  it("expands decimal query variants across gamige and dazoge, deduplicates, and tolerates single-variant failure", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const q = new URL(String(input)).searchParams.get("q");
+      if (q === "რძე 3.2%") {
+        return jsonResp({
+          results: [
+            {
+              id: "g1",
+              name: "მილა რძე 3.2% 1ლ",
+              barcode: "4760081600037",
+              prices: { SPAR: 3.29 },
+              slug: "mila-32",
+              storeType: "grocery",
+            },
+          ],
+          total: 1,
+          page: 1,
+          limit: 200,
+        });
+      }
+      if (q === "რძე 3,2%") {
+        return jsonResp({
+          results: [
+            {
+              id: "g1", // duplicate across variants
+              name: "მილა რძე 3.2% 1ლ",
+              barcode: "4760081600037",
+              prices: { SPAR: 3.29 },
+              slug: "mila-32",
+              storeType: "grocery",
+            },
+            {
+              id: "g2",
+              name: 'რძე "ატენა" ულტრაპასტერიზებული 3,2% 1000მლ',
+              barcode: "4760087901466",
+              prices: { "2 Nabiji": 2.99 },
+              slug: "atena-32",
+              storeType: "grocery",
+            },
+          ],
+          total: 2,
+          page: 1,
+          limit: 200,
+        });
+      }
+      return jsonResp({ results: [], total: 0, page: 1, limit: 200 });
+    });
+
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const q = new URL(String(input)).searchParams.get("q");
+      if (q === "რძე 3.2%") {
+        return new Response("Transient error", { status: 500 });
+      }
+      return jsonResp({
+        q: q ?? "",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "რძე ატენა ულტრაპასტერიზებული 3,2% 1000მლ",
+            price: 299,
+            old_price: 390,
+            store: { name: "ორი ნაბიჯი" },
+            href: "/product/4760087901466/atena",
+          },
+          {
+            name: "რძე სვანური 3,2% 900მლ",
+            price: 299,
+            old_price: 420,
+            store: { name: "ლიბრე" },
+            href: "/product/4860004211859/svanuri",
+          },
+        ],
+      });
+    });
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "რძე 3.2%",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+
+    expect(gamigeFetch).toHaveBeenCalledTimes(2);
+    expect(dazogeFetch).toHaveBeenCalledTimes(2);
+    expect(res.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok" });
+    expect(res.warnings).toEqual([]);
+    // Deduplicated: g2 (ატენა, merged with dazoge 2.99 ₾/1ლ), სვანური (3.32 ₾/1ლ), g1 (მილა 3.29 ₾/1ლ)
+    expect(res.results.map((r) => r.id)).toEqual([
+      "g2",
+      "g1",
+      "dazoge:4860004211859",
+    ]);
+    expect(res.results[0]?.sources).toEqual(["gamige", "dazoge"]);
+    expect(res.results[0]?.cheapestStore).toEqual({ store: "ორი ნაბიჯი", price: 2.99 });
+  });
+
+  it("fetches gamige page 2 adaptively when page 1 has fewer exact matches than limit", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const page = new URL(String(input)).searchParams.get("page") ?? "1";
+      if (page === "1") {
+        return jsonResp({
+          results: [
+            {
+              id: "n1",
+              name: "ბერძნული იოგურტი",
+              prices: { Carrefour: 1.99 },
+              slug: "greek",
+              storeType: "grocery",
+            },
+            {
+              id: "m1",
+              name: "რძე 2,2% 1ლ",
+              prices: { "2 Nabiji": 2.75 },
+              slug: "milk-1",
+              storeType: "grocery",
+            },
+          ],
+          total: 450,
+          page: 1,
+          limit: 200,
+        });
+      }
+      return jsonResp({
+        results: [
+          {
+            id: "m2",
+            name: 'რძე "ატენა" 3,2% 1000მლ',
+            prices: { "2 Nabiji": 2.99 },
+            slug: "atena-2",
+            storeType: "grocery",
+          },
+        ],
+        total: 450,
+        page: 2,
+        limit: 200,
+      });
+    });
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "რძე", page: 1, items: [], hasMore: false }),
+    );
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "რძე",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+      limit: 5,
+    });
+
+    expect(gamigeFetch).toHaveBeenCalledTimes(2);
+    expect(new URL(String(gamigeFetch.mock.calls[1]![0])).searchParams.get("page")).toBe("2");
+    expect(res.results.map((r) => r.id)).toEqual(["m1", "m2"]);
   });
 });

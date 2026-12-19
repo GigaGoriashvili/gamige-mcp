@@ -448,7 +448,38 @@ export function mergeStorePrices(
   };
 }
 
-const GAMIGE_OVERFETCH_LIMIT = 100;
+const GAMIGE_OVERFETCH_LIMIT = 200;
+
+function normalizeSearchText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/(\d),(\d)/g, "$1.$2")
+    .replace(/(\d)\s+%/g, "$1%");
+}
+
+/**
+ * Expands queries containing decimal numbers (e.g. "რძე 3.2%" or "0,5ლ")
+ * so both dot and comma variants are queried against upstream APIs.
+ */
+export function expandDecimalQueryVariants(query: string): string[] {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return [];
+  }
+  if (!/\d[.,]\d/.test(trimmed)) {
+    return [trimmed];
+  }
+  const dotVariant = trimmed.replace(/(\d),(\d)/g, "$1.$2");
+  const commaVariant = trimmed.replace(/(\d)\.(\d)/g, "$1,$2");
+  const variants = [trimmed];
+  if (dotVariant !== trimmed && !variants.includes(dotVariant)) {
+    variants.push(dotVariant);
+  }
+  if (commaVariant !== trimmed && !variants.includes(commaVariant)) {
+    variants.push(commaVariant);
+  }
+  return variants;
+}
 
 function isWordChar(ch: string): boolean {
   return /[a-zA-Z0-9ა-ჰ]/.test(ch);
@@ -493,9 +524,8 @@ function matchesAtWordStart(haystack: string, needle: string, exactEnd: boolean)
  * - 0: mid-word substring noise only (e.g. 'რძე' matching 'ბერძნული', 'მგრძნობიარე', 'პატარძეული', 'გრძელი')
  */
 export function scoreQueryRelevance(name: string, query: string): 0 | 1 | 2 | 3 {
-  const tokens = query
+  const tokens = normalizeSearchText(query)
     .trim()
-    .toLowerCase()
     .split(/\s+/)
     .filter((token) => token.length >= 2);
 
@@ -503,7 +533,7 @@ export function scoreQueryRelevance(name: string, query: string): 0 | 1 | 2 | 3 
     return 2;
   }
 
-  const haystack = name.toLowerCase();
+  const haystack = normalizeSearchText(name);
   const tokenScores: Array<0 | 1 | 2 | 3> = tokens.map((token) => {
     if (matchesAtWordStart(haystack, token, true)) {
       return 3;
@@ -540,9 +570,8 @@ export function scoreQueryRelevance(name: string, query: string): 0 | 1 | 2 | 3 
  * - 0: mid-word substring noise only (e.g. 'რძე' matching 'პატარძეული' or 'გრძელი')
  */
 export function scoreDazogeRelevance(name: string, query: string): 0 | 1 | 2 {
-  const tokens = query
+  const tokens = normalizeSearchText(query)
     .trim()
-    .toLowerCase()
     .split(/\s+/)
     .filter((token) => token.length >= 2);
 
@@ -550,7 +579,7 @@ export function scoreDazogeRelevance(name: string, query: string): 0 | 1 | 2 {
     return 1;
   }
 
-  const haystack = name.toLowerCase();
+  const haystack = normalizeSearchText(name);
   let matchedAtBoundary = 0;
 
   for (const token of tokens) {
@@ -951,6 +980,12 @@ export class PriceAggregatorService {
       (Boolean(trimmedQuery) || sort === "unit_price_asc") &&
       page * limit <= GAMIGE_OVERFETCH_LIMIT;
 
+    const queryVariants = trimmedQuery ? expandDecimalQueryVariants(trimmedQuery) : [];
+    const gamigeFetchLimit = shouldOverfetchGamige
+      ? Math.max(limit, GAMIGE_OVERFETCH_LIMIT)
+      : limit;
+    const gamigeFetchPage = shouldOverfetchGamige ? 1 : page;
+
     const sourceStatus: SourceStatusMap = {
       gamige: shouldQueryGamige ? "ok" : "skipped",
       dazoge: shouldQueryDazoge ? "ok" : "skipped",
@@ -958,69 +993,116 @@ export class PriceAggregatorService {
     const warnings: string[] = [];
     const hints: string[] = [];
 
-    const gamigeTask = shouldQueryGamige
-      ? this.gamigeClient.search({
-          q: trimmedQuery,
-          storeType,
-          category,
-          store: resolvedStore?.gamigeStore ?? undefined,
-          sort: upstreamGamigeSort,
-          allStores: allStores ? true : undefined,
-          limit: shouldOverfetchGamige ? Math.max(limit, GAMIGE_OVERFETCH_LIMIT) : limit,
-          page: shouldOverfetchGamige ? 1 : page,
-          lang,
-        })
-      : null;
+    const gamigeTasks = shouldQueryGamige
+      ? (queryVariants.length > 0 ? queryVariants : [undefined]).map((variant) =>
+          this.gamigeClient.search({
+            q: variant,
+            storeType,
+            category,
+            store: resolvedStore?.gamigeStore ?? undefined,
+            sort: upstreamGamigeSort,
+            allStores: allStores ? true : undefined,
+            limit: gamigeFetchLimit,
+            page: gamigeFetchPage,
+            lang,
+          }),
+        )
+      : [];
 
-    const dazogeTask =
-      shouldQueryDazoge && this.dazogeClient && trimmedQuery
-        ? this.dazogeClient.search({
-            q: trimmedQuery,
-            page,
-            store: resolvedStore?.dazogeSlug ?? undefined,
-          })
-        : null;
+    const dazogeTasks =
+      shouldQueryDazoge && this.dazogeClient && queryVariants.length > 0
+        ? queryVariants.map((variant) =>
+            this.dazogeClient!.search({
+              q: variant,
+              page,
+              store: resolvedStore?.dazogeSlug ?? undefined,
+            }),
+          )
+        : [];
 
-    const [gamigeSettled, dazogeSettled] = await Promise.allSettled([
-      gamigeTask ?? Promise.resolve(null),
-      dazogeTask ?? Promise.resolve(null),
+    const [gamigeSettledList, dazogeSettledList] = await Promise.all([
+      Promise.allSettled(gamigeTasks),
+      Promise.allSettled(dazogeTasks),
     ]);
 
     let gamigeItems: GamigeProduct[] = [];
+    const seenGamigeIds = new Set<string>();
     let gamigeTotal = 0;
     let gamigeHasMore = false;
     let firstError: unknown = null;
 
     if (shouldQueryGamige) {
-      if (gamigeSettled.status === "fulfilled" && gamigeSettled.value) {
-        gamigeItems = gamigeSettled.value.results ?? [];
-        gamigeTotal = gamigeSettled.value.total ?? gamigeItems.length;
-        const gPage = gamigeSettled.value.page ?? (shouldOverfetchGamige ? 1 : page);
-        const gLimit =
-          gamigeSettled.value.limit ??
-          (shouldOverfetchGamige ? Math.max(limit, GAMIGE_OVERFETCH_LIMIT) : limit);
-        gamigeHasMore = gPage * gLimit < gamigeTotal;
-      } else if (gamigeSettled.status === "rejected") {
+      let gamigeSucceeded = 0;
+      let gamigeFirstError: unknown = null;
+      let maxGamigeTotal = 0;
+
+      for (const settled of gamigeSettledList) {
+        if (settled.status === "fulfilled" && settled.value) {
+          gamigeSucceeded += 1;
+          const respResults = settled.value.results ?? [];
+          for (const item of respResults) {
+            const key = String(item.id);
+            if (!seenGamigeIds.has(key)) {
+              seenGamigeIds.add(key);
+              gamigeItems.push(item);
+            }
+          }
+          const respTotal = settled.value.total ?? respResults.length;
+          if (respTotal > maxGamigeTotal) {
+            maxGamigeTotal = respTotal;
+          }
+          const gPage = settled.value.page ?? gamigeFetchPage;
+          const gLimit = settled.value.limit ?? gamigeFetchLimit;
+          if (gPage * gLimit < respTotal) {
+            gamigeHasMore = true;
+          }
+        } else if (settled.status === "rejected") {
+          gamigeFirstError = gamigeFirstError ?? settled.reason;
+        }
+      }
+
+      if (gamigeSucceeded > 0) {
+        gamigeTotal = Math.max(maxGamigeTotal, gamigeItems.length);
+      } else {
         sourceStatus.gamige = "error";
-        firstError = firstError ?? gamigeSettled.reason;
+        firstError = firstError ?? gamigeFirstError;
         warnings.push(
-          `gamige.com search failed: ${extractErrorMessage(gamigeSettled.reason)}`,
+          `gamige.com search failed: ${extractErrorMessage(gamigeFirstError)}`,
         );
       }
     }
 
     let dazogeItems: DazogeSearchItem[] = [];
+    const seenDazogeKeys = new Set<string>();
     let dazogeHasMore = false;
 
     if (shouldQueryDazoge) {
-      if (dazogeSettled.status === "fulfilled" && dazogeSettled.value) {
-        dazogeItems = dazogeSettled.value.items ?? [];
-        dazogeHasMore = Boolean(dazogeSettled.value.hasMore);
-      } else if (dazogeSettled.status === "rejected") {
+      let dazogeSucceeded = 0;
+      let dazogeFirstError: unknown = null;
+
+      for (const settled of dazogeSettledList) {
+        if (settled.status === "fulfilled" && settled.value) {
+          dazogeSucceeded += 1;
+          for (const item of settled.value.items ?? []) {
+            const key = extractDazogeProductId(item.href) ?? item.href;
+            if (!seenDazogeKeys.has(key)) {
+              seenDazogeKeys.add(key);
+              dazogeItems.push(item);
+            }
+          }
+          if (settled.value.hasMore) {
+            dazogeHasMore = true;
+          }
+        } else if (settled.status === "rejected") {
+          dazogeFirstError = dazogeFirstError ?? settled.reason;
+        }
+      }
+
+      if (dazogeSucceeded === 0) {
         sourceStatus.dazoge = "error";
-        firstError = firstError ?? dazogeSettled.reason;
+        firstError = firstError ?? dazogeFirstError;
         warnings.push(
-          `dazoge.info search failed: ${extractErrorMessage(dazogeSettled.reason)}`,
+          `dazoge.info search failed: ${extractErrorMessage(dazogeFirstError)}`,
         );
       }
     }
@@ -1056,6 +1138,52 @@ export class PriceAggregatorService {
       if (matchCount / scoredGamige.length < 0.3) {
         // Cross-script query (e.g. English 'milk' translated to Georgian results by gamige.com).
         applyGamigeRelevance = false;
+      }
+    }
+
+    // Adaptive page-2 fetch for Gamige when page 1 of a noisy sort has fewer exact matches than limit.
+    if (
+      shouldQueryGamige &&
+      sourceStatus.gamige === "ok" &&
+      shouldOverfetchGamige &&
+      gamigeHasMore &&
+      queryVariants.length <= 1 &&
+      applyGamigeRelevance &&
+      (sort === "price_asc" || sort === "unit_price_asc") &&
+      scoredGamige.filter((entry) => entry.score >= 2).length < limit
+    ) {
+      try {
+        const page2 = await this.gamigeClient.search({
+          q: trimmedQuery,
+          storeType,
+          category,
+          store: resolvedStore?.gamigeStore ?? undefined,
+          sort: upstreamGamigeSort,
+          allStores: allStores ? true : undefined,
+          limit: gamigeFetchLimit,
+          page: 2,
+          lang,
+        });
+        const p2Results = page2.results ?? [];
+        for (const item of p2Results) {
+          const key = String(item.id);
+          if (!seenGamigeIds.has(key)) {
+            seenGamigeIds.add(key);
+            gamigeItems.push(item);
+            scoredGamige.push({
+              item,
+              score: trimmedQuery
+                ? scoreQueryRelevance(item.name, trimmedQuery)
+                : (2 as const),
+            });
+          }
+        }
+        const p2Limit = page2.limit ?? gamigeFetchLimit;
+        const p2Total = page2.total ?? gamigeTotal;
+        gamigeTotal = Math.max(p2Total, gamigeItems.length);
+        gamigeHasMore = 2 * p2Limit < p2Total;
+      } catch {
+        // Non-fatal: keep page 1 results.
       }
     }
 
