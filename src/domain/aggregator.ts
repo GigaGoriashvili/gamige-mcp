@@ -951,7 +951,7 @@ export class PriceAggregatorService {
   async searchProducts(params: AggregatedSearchParams): Promise<AggregatedSearchResult> {
     const lang: GamigeLang = params.lang ?? "ka";
     const sort: AggregatedSearchSort = params.sort ?? "popular";
-    const limit = params.limit ?? 20;
+    const limit = params.limit ?? 30;
     const page = params.page ?? 1;
     const trimmedQuery = params.q?.trim() || undefined;
     const storeType = params.storeType?.trim() || undefined;

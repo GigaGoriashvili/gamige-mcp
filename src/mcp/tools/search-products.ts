@@ -56,8 +56,8 @@ export function registerSearchProductsTool(
           .int()
           .min(1)
           .max(50)
-          .default(20)
-          .describe("Number of results per page (1-50, default 20)."),
+          .default(30)
+          .describe("Number of results per page (1-50, default 30)."),
         page: z
           .number()
           .int()
