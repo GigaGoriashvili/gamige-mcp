@@ -12,8 +12,14 @@ import {
   createDynamicAuthTokenProvider,
   resolveUpstashRedisConfig,
 } from "../src/http/token-store.js";
+import { AlertService, resolveAlertConfig } from "../src/monitoring/alerts.js";
 
 const config = loadConfig();
+const redisConfig = resolveUpstashRedisConfig(process.env);
+const alertService = new AlertService({
+  config: resolveAlertConfig(process.env),
+  redis: redisConfig,
+});
 
 // Lightweight in-memory TTL cache reused across warm serverless invocations.
 const cache = new InMemoryCacheStore({
@@ -26,6 +32,7 @@ const client = new GamigeApiClient({
   userAgent: config.userAgent,
   timeoutMs: config.requestTimeoutMs,
   cache,
+  alertService,
 });
 
 const dazogeClient = config.dazogeEnabled
@@ -34,6 +41,7 @@ const dazogeClient = config.dazogeEnabled
       userAgent: config.userAgent,
       timeoutMs: config.requestTimeoutMs,
       cache,
+      alertService,
     })
   : null;
 
@@ -60,8 +68,9 @@ function getEnvAuthTokens(): readonly AuthTokenEntry[] {
 }
 
 const getAuthTokens = createDynamicAuthTokenProvider({
-  redis: resolveUpstashRedisConfig(process.env),
+  redis: redisConfig,
   cacheTtlMs: config.mcpAuthCacheTtlMs,
+  alertService,
   getEnvTokens: getEnvAuthTokens,
 });
 
@@ -71,6 +80,7 @@ const mcpHandler = createStatelessMcpHandler({
   baseUrl: config.gamigeBaseUrl,
   dazogeBaseUrl: config.dazogeBaseUrl,
   serverName: "Gamige",
+  alertService,
   getAuthTokens,
 });
 

@@ -8,9 +8,15 @@ import {
   createDynamicAuthTokenProvider,
   resolveUpstashRedisConfig,
 } from "./http/token-store.js";
+import { AlertService, resolveAlertConfig } from "./monitoring/alerts.js";
 
 function main(): void {
   const config = loadConfig();
+  const redisConfig = resolveUpstashRedisConfig(process.env);
+  const alertService = new AlertService({
+    config: resolveAlertConfig(process.env),
+    redis: redisConfig,
+  });
 
   const cache = new InMemoryCacheStore({
     defaultTtlMs: config.cacheDefaultTtlMs,
@@ -22,6 +28,7 @@ function main(): void {
     userAgent: config.userAgent,
     timeoutMs: config.requestTimeoutMs,
     cache,
+    alertService,
   });
 
   const dazogeClient = config.dazogeEnabled
@@ -30,10 +37,10 @@ function main(): void {
         userAgent: config.userAgent,
         timeoutMs: config.requestTimeoutMs,
         cache,
+        alertService,
       })
     : null;
 
-  const redisConfig = resolveUpstashRedisConfig(process.env);
   const envAuthEntries = resolveAuthTokenEntries({
     authTokensRaw: config.authTokensRaw,
     authToken: config.authToken,
@@ -41,6 +48,7 @@ function main(): void {
   const getAuthTokens = createDynamicAuthTokenProvider({
     redis: redisConfig,
     cacheTtlMs: config.mcpAuthCacheTtlMs,
+    alertService,
     getEnvTokens: () => envAuthEntries,
   });
 
@@ -48,6 +56,7 @@ function main(): void {
     client,
     dazogeClient,
     getAuthTokens,
+    alertService,
     baseUrl: config.gamigeBaseUrl,
     dazogeBaseUrl: config.dazogeBaseUrl,
   });
@@ -59,8 +68,9 @@ function main(): void {
         ? "enabled"
         : "disabled";
     const dazogeStatus = dazogeClient ? "enabled" : "disabled";
+    const alertStatus = alertService.isEnabled ? "enabled" : "disabled";
     console.info(
-      `Gamige listening on http://${config.host}:${config.port}/mcp (Token auth: ${authStatus}, dazoge.info: ${dazogeStatus})`,
+      `Gamige listening on http://${config.host}:${config.port}/mcp (Token auth: ${authStatus}, dazoge.info: ${dazogeStatus}, Alerts: ${alertStatus})`,
     );
   });
 

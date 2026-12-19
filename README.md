@@ -198,7 +198,8 @@ curl -i -X POST "https://<your-project>.vercel.app/mcp" \
 - **Non-JSON / WAF detection**: both `GamigeApiClient` and `DazogeApiClient` validate `content-type` and JSON parsing on every upstream response and surface typed `UpstreamUnexpectedResponseError` subclasses if an upstream returns an HTML WAF/challenge or maintenance page.
 - **Stale-if-error warm cache fallback**: if `gamige.com` or `dazoge.info` transiently returns `5xx`, `429`, `403`, a timeout, or a non-JSON challenge page, warm instances automatically serve the last known good cached response (retained up to 1 hour past TTL) instead of failing.
 - **Structured Vercel error logs**: all tool errors log `[mcp-tool-error] context=... type=... status=... message=...` to `stderr` (never logging tokens or query strings) for easy filtering in Vercel Logs.
-- **Automated daily live smoke test**: [.github/workflows/smoke-test.yml](.github/workflows/smoke-test.yml) runs `scripts/smoke-test.mjs` every day at `08:00 UTC` (and on manual `workflow_dispatch`) using the `MCP_SMOKE_TOKEN` GitHub Actions secret to verify auth (`401`), all 10 tools, and live upstream response schemas. You can also run it manually:
+- **Real-time runtime alerting (Level B)**: when `RESEND_API_KEY` and `ALERT_EMAIL_TO` are configured, `GamigeApiClient`, `DazogeApiClient`, `token-store`, and the MCP HTTP handler send HTML + text alerts via the Resend REST API on upstream schema drift (Zod `.passthrough()` checks + `dazoge` integer-tetri drift detection), non-JSON/WAF responses, transient `5xx`/`403`/`429`/timeout errors, Redis auth refresh failures, and unhandled HTTP 500s. Alerts are deduplicated per `dedupeKey` using Upstash Redis `SET ... EX ... NX` (with local in-memory fallback) so outages don't spam your inbox, and flushed cleanly via `alertService.flush()`.
+- **Automated 6-hour live smoke test (Level A)**: [.github/workflows/smoke-test.yml](.github/workflows/smoke-test.yml) runs `scripts/smoke-test.mjs` every 6 hours (`0 */6 * * *`, and on manual `workflow_dispatch`) using GitHub Actions secrets (`MCP_SMOKE_TOKEN`, `RESEND_API_KEY`, `ALERT_EMAIL_TO`) to verify auth (`401`), `serverInfo` name & icon, all 10 tools, `list_stores`, healthy `sourceStatus` on both `gamige.com` and `dazoge.info`, `dazoge`-only routing, price sanity ranges, `compare_product_prices` (both ID types), `lookup_barcode`, `get_categories`, `get_fuel_prices`, and `get_mobile_tariffs` — emailing a detailed failure report via Resend if any check fails. You can also run it manually:
   ```bash
   MCP_TOKEN=<your-token> npm run smoke
   ```
@@ -212,6 +213,10 @@ curl -i -X POST "https://<your-project>.vercel.app/mcp" \
 | `UPSTASH_REDIS_REST_TOKEN` | *(unset)* | Upstash Redis REST token (alias: `KV_REST_API_TOKEN`). |
 | `MCP_AUTH_REDIS_KEY` | `mcp:auth:tokens` | Redis Hash key storing `username -> token` pairs. |
 | `MCP_AUTH_CACHE_TTL_MS` | `60000` | In-memory cache TTL in milliseconds for Redis auth tokens. |
+| `RESEND_API_KEY` | *(unset)* | Resend API key for Level A/B email alerts (optional). |
+| `ALERT_EMAIL_TO` | *(unset)* | Comma-separated recipient email(s) for alerts. |
+| `ALERT_EMAIL_FROM` | `Gamige Alerts <onboarding@resend.dev>` | Sender address used with Resend. |
+| `ALERT_COOLDOWN_SECONDS` | `3600` | Minimum seconds between duplicate alerts per `dedupeKey`. |
 | `GAMIGE_BASE_URL` | `https://gamige.com` | Upstream gamige.com base URL. |
 | `DAZOGE_BASE_URL` | `https://dazoge.info` | Upstream dazoge.info base URL. |
 | `DAZOGE_ENABLED` | `true` | Set to `false` or `0` to disable `dazoge.info` aggregation. |

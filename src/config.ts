@@ -10,6 +10,10 @@ export interface ServerConfig {
   upstashRedisRestToken?: string;
   mcpAuthRedisKey: string;
   mcpAuthCacheTtlMs: number;
+  resendApiKey?: string;
+  alertEmailTo?: string;
+  alertEmailFrom: string;
+  alertCooldownSeconds: number;
   userAgent: string;
   requestTimeoutMs: number;
   cacheDefaultTtlMs: number;
@@ -22,6 +26,8 @@ const DEFAULT_BASE_URL = "https://gamige.com";
 const DEFAULT_DAZOGE_BASE_URL = "https://dazoge.info";
 const DEFAULT_REDIS_TOKENS_KEY = "mcp:auth:tokens";
 const DEFAULT_AUTH_CACHE_TTL_MS = 60_000;
+const DEFAULT_ALERT_FROM = "Gamige Alerts <onboarding@resend.dev>";
+const DEFAULT_ALERT_COOLDOWN_SECONDS = 3_600;
 const DEFAULT_USER_AGENT = "Gamige/0.1.0 (+https://gamige.com)";
 const DEFAULT_REQUEST_TIMEOUT_MS = 8_000;
 const DEFAULT_CACHE_TTL_MS = 180_000;
@@ -80,6 +86,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
 
   const redisUrl = (env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL)?.trim();
   const redisToken = (env.UPSTASH_REDIS_REST_TOKEN ?? env.KV_REST_API_TOKEN)?.trim();
+  const resendApiKey = env.RESEND_API_KEY?.trim();
+  const alertEmailTo = env.ALERT_EMAIL_TO?.trim();
 
   const config: ServerConfig = {
     host: env.HOST?.trim() || DEFAULT_HOST,
@@ -92,6 +100,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
       env.MCP_AUTH_CACHE_TTL_MS,
       DEFAULT_AUTH_CACHE_TTL_MS,
       "MCP_AUTH_CACHE_TTL_MS",
+    ),
+    alertEmailFrom: env.ALERT_EMAIL_FROM?.trim() || DEFAULT_ALERT_FROM,
+    alertCooldownSeconds: parsePositiveInt(
+      env.ALERT_COOLDOWN_SECONDS,
+      DEFAULT_ALERT_COOLDOWN_SECONDS,
+      "ALERT_COOLDOWN_SECONDS",
     ),
     userAgent: env.GAMIGE_USER_AGENT?.trim() || DEFAULT_USER_AGENT,
     requestTimeoutMs: parsePositiveInt(
@@ -114,6 +128,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   if (redisUrl && redisToken) {
     config.upstashRedisRestUrl = redisUrl.replace(/\/+$/, "");
     config.upstashRedisRestToken = redisToken;
+  }
+
+  if (resendApiKey) {
+    config.resendApiKey = resendApiKey;
+  }
+  if (alertEmailTo) {
+    config.alertEmailTo = alertEmailTo;
   }
 
   if (rawTokens) {

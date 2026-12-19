@@ -1,6 +1,7 @@
 import express, { type Express } from "express";
 import type { DazogeApiClient } from "../client/dazoge-client.js";
 import type { GamigeApiClient } from "../client/gamige-client.js";
+import type { AlertService } from "../monitoring/alerts.js";
 import { resolveAuthTokenEntries } from "./auth.js";
 import { createStatelessMcpHandler, type McpIncomingRequest } from "./mcp-handler.js";
 import type { AuthTokenEntry } from "./auth.js";
@@ -17,6 +18,7 @@ export interface HttpAppOptions {
   dazogeBaseUrl?: string;
   serverName?: string;
   serverVersion?: string;
+  alertService?: AlertService | null;
 }
 
 export function createHttpApp(options: HttpAppOptions): Express {
@@ -45,6 +47,7 @@ export function createHttpApp(options: HttpAppOptions): Express {
     dazogeBaseUrl: options.dazogeBaseUrl,
     serverName: serviceName,
     serverVersion: options.serverVersion,
+    alertService: options.alertService,
     getAuthTokens: options.getAuthTokens ?? (() => authEntries),
   });
 

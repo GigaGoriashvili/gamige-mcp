@@ -1,5 +1,12 @@
 import type { CacheStore } from "../cache/cache-store.js";
 import { InMemoryCacheStore } from "../cache/memory-cache.js";
+import type { AlertService } from "../monitoring/alerts.js";
+import {
+  DazogeProductResponseSchema,
+  DazogeSearchResponseSchema,
+  hasSuspiciousDazogeFloatPrices,
+  validateUpstreamSchema,
+} from "../monitoring/schemas.js";
 import {
   DazogeApiError,
   DazogeRateLimitError,
@@ -25,6 +32,7 @@ export interface DazogeClientOptions {
   timeoutMs?: number;
   cache?: CacheStore;
   cacheTtls?: Partial<DazogeCacheTtlConfig>;
+  alertService?: AlertService | null;
   fetchFn?: typeof fetch;
 }
 
@@ -53,6 +61,7 @@ export class DazogeApiClient {
   private readonly timeoutMs: number;
   private readonly cache: CacheStore;
   private readonly ttls: DazogeCacheTtlConfig;
+  private readonly alertService: AlertService | null;
   private readonly fetchFn: typeof fetch;
 
   constructor(options: DazogeClientOptions = {}) {
@@ -61,7 +70,52 @@ export class DazogeApiClient {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.cache = options.cache ?? new InMemoryCacheStore();
     this.ttls = { ...DEFAULT_CACHE_TTLS, ...options.cacheTtls };
+    this.alertService = options.alertService ?? null;
     this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis);
+  }
+
+  private reportUpstreamError(path: string, error: unknown): void {
+    if (!this.alertService) {
+      return;
+    }
+    if (error instanceof DazogeApiError && error.status === 404) {
+      return;
+    }
+    if (error instanceof DazogeUnexpectedResponseError) {
+      this.alertService.notify({
+        dedupeKey: `dazoge:unexpected_response:${path}`,
+        severity: "critical",
+        source: "dazoge",
+        title: `dazoge.info returned unexpected response (${path})`,
+        message: error.message,
+        details: {
+          path,
+          status: error.status,
+          contentType: error.contentType,
+          snippet: error.bodySnippet,
+        },
+      });
+      return;
+    }
+    if (isTransientUpstreamError(error)) {
+      const code =
+        error instanceof DazogeApiError
+          ? String(error.status)
+          : error instanceof DazogeTimeoutError
+            ? "timeout"
+            : "network";
+      this.alertService.notify({
+        dedupeKey: `dazoge:upstream_error:${code}`,
+        severity: "warning",
+        source: "dazoge",
+        title: `dazoge.info upstream error (${code})`,
+        message: error instanceof Error ? error.message : String(error),
+        details: {
+          path,
+          code,
+        },
+      });
+    }
   }
 
   private async fetchRaw(path: string, query?: URLSearchParams): Promise<Response> {
@@ -197,9 +251,46 @@ export class DazogeApiClient {
     }
 
     const cacheKey = `dazoge:search:${query.toString()}`;
-    return this.withCache(cacheKey, this.ttls.search, () =>
-      this.fetchJson<DazogeSearchResponse>("/api/search.json", query),
-    );
+    return this.withCache(cacheKey, this.ttls.search, async () => {
+      try {
+        const data = await this.fetchJson<DazogeSearchResponse>(
+          "/api/search.json",
+          query,
+        );
+        if (this.alertService) {
+          const check = validateUpstreamSchema(DazogeSearchResponseSchema, data);
+          if (!check.ok) {
+            this.alertService.notify({
+              dedupeKey: "dazoge:schema_drift:search",
+              severity: "critical",
+              source: "dazoge",
+              title: "dazoge.info search schema drift detected",
+              message: "Response from /api/search.json did not match expected schema.",
+              details: { endpoint: "/api/search.json", issues: check.issues },
+            });
+          } else if (
+            hasSuspiciousDazogeFloatPrices(data.items.map((item) => item.price))
+          ) {
+            this.alertService.notify({
+              dedupeKey: "dazoge:price_unit_drift",
+              severity: "warning",
+              source: "dazoge",
+              title: "dazoge.info price unit may have changed",
+              message:
+                "Detected non-integer prices from /api/search.json (expected integer tetri).",
+              details: {
+                endpoint: "/api/search.json",
+                samplePrices: data.items.slice(0, 5).map((item) => item.price),
+              },
+            });
+          }
+        }
+        return data;
+      } catch (error) {
+        this.reportUpstreamError("/api/search.json", error);
+        throw error;
+      }
+    });
   }
 
   async getProduct(id: string): Promise<DazogeProductResponse | null> {
@@ -214,10 +305,37 @@ export class DazogeApiClient {
       return cached.data;
     }
 
+    const path = `/api/product/${encodeURIComponent(trimmed)}.json`;
     try {
-      const fresh = await this.fetchJson<DazogeProductResponse>(
-        `/api/product/${encodeURIComponent(trimmed)}.json`,
-      );
+      const fresh = await this.fetchJson<DazogeProductResponse>(path);
+      if (this.alertService) {
+        const check = validateUpstreamSchema(DazogeProductResponseSchema, fresh);
+        if (!check.ok) {
+          this.alertService.notify({
+            dedupeKey: "dazoge:schema_drift:product",
+            severity: "critical",
+            source: "dazoge",
+            title: "dazoge.info product schema drift detected",
+            message: "Response from /api/product/{id}.json did not match expected schema.",
+            details: { endpoint: "/api/product/{id}.json", issues: check.issues },
+          });
+        } else if (
+          hasSuspiciousDazogeFloatPrices(fresh.prices.map((p) => p.price))
+        ) {
+          this.alertService.notify({
+            dedupeKey: "dazoge:price_unit_drift",
+            severity: "warning",
+            source: "dazoge",
+            title: "dazoge.info price unit may have changed",
+            message:
+              "Detected non-integer prices from /api/product/{id}.json (expected integer tetri).",
+            details: {
+              endpoint: "/api/product/{id}.json",
+              samplePrices: fresh.prices.slice(0, 5).map((p) => p.price),
+            },
+          });
+        }
+      }
       await this.cache.set<CachedProductEntry>(
         cacheKey,
         { found: true, data: fresh },
@@ -233,6 +351,7 @@ export class DazogeApiClient {
         );
         return null;
       }
+      this.reportUpstreamError("/api/product/{id}.json", error);
       if (isTransientUpstreamError(error) && this.cache.getStale) {
         const stale = await this.cache.getStale<CachedProductEntry>(cacheKey);
         if (stale !== undefined) {

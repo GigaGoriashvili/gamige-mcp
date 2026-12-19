@@ -2,6 +2,14 @@
 
 const MCP_URL = (process.env.MCP_URL || "https://gamige-mcp.vercel.app/mcp").trim();
 const MCP_TOKEN = (process.env.MCP_TOKEN || "").trim();
+const RESEND_API_KEY = (process.env.RESEND_API_KEY || "").trim();
+const ALERT_EMAIL_TO = (process.env.ALERT_EMAIL_TO || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const ALERT_EMAIL_FROM = (
+  process.env.ALERT_EMAIL_FROM || "Gamige Alerts <onboarding@resend.dev>"
+).trim();
 
 if (!MCP_TOKEN) {
   console.error("ERROR: MCP_TOKEN environment variable is required.");
@@ -25,6 +33,144 @@ const BASE_HEADERS = {
   "content-type": "application/json",
   accept: "application/json, text/event-stream",
 };
+
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatTimestamps() {
+  const date = new Date();
+  const utc = date.toISOString();
+  let tbilisi = utc;
+  try {
+    tbilisi = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Tbilisi",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).format(date);
+  } catch {
+    tbilisi = utc;
+  }
+  return { utc, tbilisi };
+}
+
+async function sendFailureAlertEmail(checks, crashError = null) {
+  if (!RESEND_API_KEY || ALERT_EMAIL_TO.length === 0) {
+    console.warn("Alert email skipped: RESEND_API_KEY or ALERT_EMAIL_TO not set.");
+    return;
+  }
+
+  const failed = checks.filter((c) => !c.ok);
+  const passed = checks.filter((c) => c.ok);
+  const { utc, tbilisi } = formatTimestamps();
+  const runUrl =
+    process.env.GITHUB_SERVER_URL &&
+    process.env.GITHUB_REPOSITORY &&
+    process.env.GITHUB_RUN_ID
+      ? `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`
+      : null;
+
+  const subject = crashError
+    ? "[Gamige CRITICAL] Live smoke test crashed"
+    : `[Gamige CRITICAL] Live smoke test failed (${failed.length}/${checks.length})`;
+
+  const textLines = [
+    `Target MCP URL: ${MCP_URL}`,
+    `Time (Tbilisi): ${tbilisi}`,
+    `Time (UTC): ${utc}`,
+  ];
+  if (runUrl) {
+    textLines.push(`GitHub Actions Run: ${runUrl}`);
+  }
+  textLines.push("");
+
+  if (crashError) {
+    textLines.push("Fatal Error:", crashError, "");
+  }
+
+  if (failed.length > 0) {
+    textLines.push(`Failed checks (${failed.length}):`);
+    for (const c of failed) {
+      textLines.push(`  [FAIL] ${c.name} (${c.elapsed}ms) — ${c.error}`);
+    }
+    textLines.push("");
+  }
+
+  if (passed.length > 0) {
+    textLines.push(`Passed checks (${passed.length}):`);
+    for (const c of passed) {
+      textLines.push(`  [PASS] ${c.name} (${c.elapsed}ms)${c.detail ? ` — ${c.detail}` : ""}`);
+    }
+  }
+
+  const failedHtml = failed
+    .map(
+      (c) =>
+        `<li style="margin-bottom:6px;"><strong>${escapeHtml(c.name)}</strong> (${c.elapsed}ms)<br/><span style="color:#B91C1C;">${escapeHtml(c.error)}</span></li>`,
+    )
+    .join("");
+  const passedHtml = passed
+    .map(
+      (c) =>
+        `<li>${escapeHtml(c.name)} (${c.elapsed}ms)${c.detail ? ` — ${escapeHtml(c.detail)}` : ""}</li>`,
+    )
+    .join("");
+
+  const html = `
+    <div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111827;max-width:640px;">
+      <span style="display:inline-block;background:#DC2626;color:#FFFFFF;font-size:12px;font-weight:600;padding:3px 8px;border-radius:4px;">CRITICAL</span>
+      <h2 style="margin:12px 0;">${escapeHtml(subject)}</h2>
+      <p style="font-size:13px;color:#374151;margin:0 0 12px;">
+        <strong>Target:</strong> ${escapeHtml(MCP_URL)}<br/>
+        <strong>Time (Tbilisi):</strong> ${escapeHtml(tbilisi)}<br/>
+        <strong>Time (UTC):</strong> ${escapeHtml(utc)}
+        ${runUrl ? `<br/><strong>Run:</strong> <a href="${escapeHtml(runUrl)}">${escapeHtml(runUrl)}</a>` : ""}
+      </p>
+      ${crashError ? `<pre style="background:#FEE2E2;color:#991B1B;padding:12px;border-radius:6px;font-size:12px;">${escapeHtml(crashError)}</pre>` : ""}
+      ${failed.length > 0 ? `<h3 style="margin:16px 0 8px;font-size:14px;">Failed Checks (${failed.length})</h3><ul style="font-size:13px;">${failedHtml}</ul>` : ""}
+      ${passed.length > 0 ? `<h3 style="margin:16px 0 8px;font-size:14px;color:#065F46;">Passed Checks (${passed.length})</h3><ul style="font-size:12px;color:#374151;">${passedHtml}</ul>` : ""}
+    </div>
+  `.trim();
+
+  try {
+    const res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        from: ALERT_EMAIL_FROM,
+        to: ALERT_EMAIL_TO,
+        subject,
+        text: textLines.join("\n"),
+        html,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      console.error(`Failed to send alert email: HTTP ${res.status} ${body.slice(0, 200)}`);
+    } else {
+      console.log(`Alert email sent to ${ALERT_EMAIL_TO.join(", ")}.`);
+    }
+  } catch (err) {
+    console.error(
+      "Failed to send alert email:",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+}
 
 async function postRpc(payload, { authenticated = true } = {}) {
   const headers = authenticated
@@ -68,17 +214,38 @@ function parseToolPayload(rpcResponse, toolName) {
   return JSON.parse(text);
 }
 
+function assertPriceInRange(price, min, max, label) {
+  if (typeof price !== "number" || !Number.isFinite(price)) {
+    throw new Error(`${label} missing numeric price (got ${typeof price}: ${String(price)})`);
+  }
+  if (price < min || price > max) {
+    throw new Error(
+      `${label} price ${price} GEL outside expected range [${min}, ${max}] (possible unit/schema drift)`,
+    );
+  }
+}
+
+function assertNoWarnings(data, label) {
+  if (Array.isArray(data.warnings) && data.warnings.length > 0) {
+    throw new Error(`${label} returned warnings: ${data.warnings.join(" | ")}`);
+  }
+}
+
+const checks = [];
+
 async function runCheck(name, fn) {
   const start = Date.now();
   try {
     const detail = await fn();
     const elapsed = Date.now() - start;
     console.log(`[PASS] ${name} (${elapsed}ms)${detail ? ` — ${detail}` : ""}`);
+    checks.push({ name, ok: true, elapsed, detail: detail || "", error: "" });
     return true;
   } catch (error) {
     const elapsed = Date.now() - start;
     const message = error instanceof Error ? error.message : String(error);
     console.error(`[FAIL] ${name} (${elapsed}ms) — ${message}`);
+    checks.push({ name, ok: false, elapsed, detail: "", error: message });
     return false;
   }
 }
@@ -86,114 +253,280 @@ async function runCheck(name, fn) {
 async function main() {
   console.log(`Running Gamige live smoke test against ${MCP_URL}`);
 
-  const results = [];
+  let capturedGamigeId = null;
+  let capturedDazogeId = null;
+  let capturedBarcode = null;
+  let rpcId = 1;
+  const nextId = () => rpcId++;
 
-  results.push(
-    await runCheck("auth guard (no token -> 401)", async () => {
-      const res = await postRpc(
-        { jsonrpc: "2.0", id: 1, method: "tools/list" },
-        { authenticated: false },
+  // 1. Auth guard
+  await runCheck("auth guard (no token -> 401)", async () => {
+    const res = await postRpc(
+      { jsonrpc: "2.0", id: nextId(), method: "tools/list" },
+      { authenticated: false },
+    );
+    if (res.status !== 401) {
+      throw new Error(`Expected HTTP 401, got HTTP ${res.status}`);
+    }
+    return "HTTP 401";
+  });
+
+  // 2. Initialize (serverInfo name + icon)
+  await runCheck("initialize (serverInfo name & icon)", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-03-26",
+        capabilities: {},
+        clientInfo: { name: "gamige-smoke-test", version: "1.0.0" },
+      },
+    });
+    if (res.status !== 200) {
+      throw new Error(`Expected HTTP 200, got HTTP ${res.status}`);
+    }
+    const info = res.json?.result?.serverInfo;
+    if (info?.name !== "Gamige") {
+      throw new Error(`Expected serverInfo.name='Gamige', got '${info?.name}'`);
+    }
+    if (!Array.isArray(info?.icons) || info.icons.length === 0) {
+      throw new Error("Expected non-empty serverInfo.icons array");
+    }
+    return `name=${info.name}, icons=${info.icons.length}`;
+  });
+
+  // 3. tools/list (all 10 tools)
+  await runCheck("tools/list (all 10 tools registered)", async () => {
+    const res = await postRpc({ jsonrpc: "2.0", id: nextId(), method: "tools/list" });
+    if (res.status !== 200) {
+      throw new Error(`Expected HTTP 200, got HTTP ${res.status}`);
+    }
+    const names = (res.json?.result?.tools ?? []).map((t) => t.name);
+    const missing = EXPECTED_TOOLS.filter((name) => !names.includes(name));
+    if (missing.length > 0) {
+      throw new Error(`Missing tools: ${missing.join(", ")}`);
+    }
+    return `${names.length} tools`;
+  });
+
+  // 4. list_stores (25 stores, Georgian canonical names)
+  await runCheck("list_stores (25 stores)", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "list_stores", arguments: {} },
+    });
+    const data = parseToolPayload(res, "list_stores");
+    if (data.count !== 25 || !Array.isArray(data.stores) || data.stores.length !== 25) {
+      throw new Error(`Expected 25 stores, got ${data.count}`);
+    }
+    const hasGeorgian = data.stores.some((s) => s.canonicalName === "ორი ნაბიჯი");
+    if (!hasGeorgian) {
+      throw new Error("Expected canonical Georgian store name 'ორი ნაბიჯი'");
+    }
+    return `${data.count} stores`;
+  });
+
+  // 5. search_products (both gamige.com and dazoge.info healthy, price sanity)
+  await runCheck("search_products (q='რძე', both sources ok)", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "search_products", arguments: { q: "რძე", limit: 5 } },
+    });
+    const data = parseToolPayload(res, "search_products");
+    if (data.sourceStatus?.gamige !== "ok") {
+      throw new Error(`gamige sourceStatus expected 'ok', got '${data.sourceStatus?.gamige}'`);
+    }
+    if (data.sourceStatus?.dazoge !== "ok") {
+      throw new Error(`dazoge sourceStatus expected 'ok', got '${data.sourceStatus?.dazoge}'`);
+    }
+    assertNoWarnings(data, "search_products('რძე')");
+    if (!Array.isArray(data.results) || data.results.length === 0) {
+      throw new Error("Expected non-empty results array");
+    }
+    const first = data.results[0];
+    assertPriceInRange(first?.cheapestStore?.price, 0.5, 100, "search_products('რძე')[0]");
+
+    for (const item of data.results) {
+      if (!capturedGamigeId && typeof item.id === "string" && !item.id.startsWith("dazoge:")) {
+        capturedGamigeId = item.id;
+      }
+      if (!capturedDazogeId && typeof item.id === "string" && item.id.startsWith("dazoge:")) {
+        capturedDazogeId = item.id;
+      }
+      if (!capturedBarcode && typeof item.barcode === "string" && /^\d{8,14}$/.test(item.barcode)) {
+        capturedBarcode = item.barcode;
+      }
+    }
+    return `${data.results.length} results, cheapest=${first.cheapestStore.store} ${first.cheapestStore.price} GEL`;
+  });
+
+  // 6. dazoge-only routing & store filter
+  await runCheck("search_products (dazoge-only 'სუფთა სახლი')", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: {
+        name: "search_products",
+        arguments: { q: "შამპუნი", store: "სუფთა სახლი", limit: 3 },
+      },
+    });
+    const data = parseToolPayload(res, "search_products");
+    if (data.sourceStatus?.gamige !== "skipped") {
+      throw new Error(`Expected gamige skipped, got '${data.sourceStatus?.gamige}'`);
+    }
+    if (data.sourceStatus?.dazoge !== "ok") {
+      throw new Error(`Expected dazoge ok, got '${data.sourceStatus?.dazoge}'`);
+    }
+    assertNoWarnings(data, "search_products('შამპუნი', 'სუფთა სახლი')");
+    if (!Array.isArray(data.results) || data.results.length === 0) {
+      throw new Error("Expected non-empty dazoge-only results");
+    }
+    const first = data.results[0];
+    if (first?.cheapestStore?.store !== "სუფთა სახლი") {
+      throw new Error(
+        `Expected store 'სუფთა სახლი', got '${first?.cheapestStore?.store}'`,
       );
-      if (res.status !== 401) {
-        throw new Error(`Expected HTTP 401, got HTTP ${res.status}`);
-      }
-      return "HTTP 401";
-    }),
-  );
+    }
+    assertPriceInRange(first?.cheapestStore?.price, 1, 300, "dazoge shampoo[0]");
+    if (!capturedDazogeId && typeof first.id === "string" && first.id.startsWith("dazoge:")) {
+      capturedDazogeId = first.id;
+    }
+    return `${data.results.length} results, first=${first.cheapestStore.price} GEL`;
+  });
 
-  results.push(
-    await runCheck("tools/list (all 10 tools registered)", async () => {
-      const res = await postRpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-      if (res.status !== 200) {
-        throw new Error(`Expected HTTP 200, got HTTP ${res.status}`);
-      }
-      const names = (res.json?.result?.tools ?? []).map((t) => t.name);
-      const missing = EXPECTED_TOOLS.filter((name) => !names.includes(name));
-      if (missing.length > 0) {
-        throw new Error(`Missing tools: ${missing.join(", ")}`);
-      }
-      return `${names.length} tools`;
-    }),
-  );
+  // 7a. compare_product_prices (gamige ID)
+  await runCheck("compare_product_prices (gamige ID)", async () => {
+    if (!capturedGamigeId) {
+      throw new Error("No gamige ID captured from search_products('რძე')");
+    }
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "compare_product_prices", arguments: { product_id: capturedGamigeId } },
+    });
+    const data = parseToolPayload(res, "compare_product_prices");
+    assertNoWarnings(data, `compare_product_prices(${capturedGamigeId})`);
+    if (!Array.isArray(data.stores) || data.stores.length === 0) {
+      throw new Error("Expected non-empty stores array");
+    }
+    assertPriceInRange(data.stores[0]?.price, 0.5, 100, "compare gamige store[0]");
+    return `id=${capturedGamigeId}, ${data.stores.length} stores`;
+  });
 
-  results.push(
-    await runCheck("get_categories (grocery)", async () => {
-      const res = await postRpc({
-        jsonrpc: "2.0",
-        id: 3,
-        method: "tools/call",
-        params: { name: "get_categories", arguments: { store_type: "grocery" } },
-      });
-      const data = parseToolPayload(res, "get_categories");
-      if (!Array.isArray(data.categories) || data.categories.length === 0) {
-        throw new Error("Expected non-empty categories array");
-      }
-      return `${data.categories.length} categories`;
-    }),
-  );
+  // 7b. compare_product_prices (dazoge ID)
+  await runCheck("compare_product_prices (dazoge ID)", async () => {
+    if (!capturedDazogeId) {
+      throw new Error("No dazoge ID captured from search_products");
+    }
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "compare_product_prices", arguments: { product_id: capturedDazogeId } },
+    });
+    const data = parseToolPayload(res, "compare_product_prices");
+    assertNoWarnings(data, `compare_product_prices(${capturedDazogeId})`);
+    if (!Array.isArray(data.stores) || data.stores.length === 0) {
+      throw new Error("Expected non-empty stores array");
+    }
+    assertPriceInRange(data.stores[0]?.price, 0.5, 300, "compare dazoge store[0]");
+    return `id=${capturedDazogeId}, ${data.stores.length} stores`;
+  });
 
-  results.push(
-    await runCheck("search_products (q='რძე', schema check)", async () => {
-      const res = await postRpc({
-        jsonrpc: "2.0",
-        id: 4,
-        method: "tools/call",
-        params: { name: "search_products", arguments: { q: "რძე", limit: 2 } },
-      });
-      const data = parseToolPayload(res, "search_products");
-      if (!Array.isArray(data.results) || data.results.length === 0) {
-        throw new Error("Expected non-empty results array");
-      }
-      const first = data.results[0];
-      if (typeof first?.cheapestStore?.price !== "number") {
-        throw new Error("First product missing numeric cheapestStore.price (possible schema drift)");
-      }
-      return `${data.results.length} results, cheapest=${first.cheapestStore.store} ${first.cheapestStore.price} GEL`;
-    }),
-  );
+  // 8. lookup_barcode
+  await runCheck("lookup_barcode", async () => {
+    const barcode = capturedBarcode || "4860051004237";
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "lookup_barcode", arguments: { barcode } },
+    });
+    const data = parseToolPayload(res, "lookup_barcode");
+    assertNoWarnings(data, `lookup_barcode(${barcode})`);
+    if (data.found !== true) {
+      throw new Error(`Expected barcode '${barcode}' to be found`);
+    }
+    if (!Array.isArray(data.comparison?.stores) || data.comparison.stores.length === 0) {
+      throw new Error("Expected non-empty comparison.stores array");
+    }
+    return `barcode=${barcode}, ${data.comparison.stores.length} stores`;
+  });
 
-  results.push(
-    await runCheck("get_fuel_prices", async () => {
-      const res = await postRpc({
-        jsonrpc: "2.0",
-        id: 5,
-        method: "tools/call",
-        params: { name: "get_fuel_prices", arguments: {} },
-      });
-      const data = parseToolPayload(res, "get_fuel_prices");
-      if (!Array.isArray(data.prices) || data.prices.length === 0) {
-        throw new Error("Expected non-empty fuel prices array");
-      }
-      return `${data.prices.length} fuel entries`;
-    }),
-  );
+  // 9. get_categories
+  await runCheck("get_categories (grocery)", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "get_categories", arguments: { store_type: "grocery" } },
+    });
+    const data = parseToolPayload(res, "get_categories");
+    if (!Array.isArray(data.categories) || data.categories.length === 0) {
+      throw new Error("Expected non-empty categories array");
+    }
+    if (data.source !== "gamige" || !data.coverageNote) {
+      throw new Error("Expected gamige source disclaimer metadata");
+    }
+    return `${data.categories.length} categories`;
+  });
 
-  results.push(
-    await runCheck("get_mobile_tariffs", async () => {
-      const res = await postRpc({
-        jsonrpc: "2.0",
-        id: 6,
-        method: "tools/call",
-        params: { name: "get_mobile_tariffs", arguments: {} },
-      });
-      const data = parseToolPayload(res, "get_mobile_tariffs");
-      if (!Array.isArray(data.packages) || data.packages.length === 0) {
-        throw new Error("Expected non-empty mobile tariff packages array");
-      }
-      return `${data.packages.length} packages`;
-    }),
-  );
+  // 10. get_fuel_prices
+  await runCheck("get_fuel_prices", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "get_fuel_prices", arguments: {} },
+    });
+    const data = parseToolPayload(res, "get_fuel_prices");
+    if (!Array.isArray(data.prices) || data.prices.length === 0) {
+      throw new Error("Expected non-empty fuel prices array");
+    }
+    if (data.source !== "gamige") {
+      throw new Error("Expected source='gamige'");
+    }
+    return `${data.prices.length} fuel entries`;
+  });
 
-  const failed = results.filter((ok) => !ok).length;
+  // 11. get_mobile_tariffs
+  await runCheck("get_mobile_tariffs", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "get_mobile_tariffs", arguments: {} },
+    });
+    const data = parseToolPayload(res, "get_mobile_tariffs");
+    if (!Array.isArray(data.packages) || data.packages.length === 0) {
+      throw new Error("Expected non-empty mobile tariff packages array");
+    }
+    if (data.source !== "gamige") {
+      throw new Error("Expected source='gamige'");
+    }
+    return `${data.packages.length} packages`;
+  });
+
+  const failed = checks.filter((c) => !c.ok).length;
   if (failed > 0) {
-    console.error(`\nSmoke test failed: ${failed}/${results.length} checks failed.`);
+    console.error(`\nSmoke test failed: ${failed}/${checks.length} checks failed.`);
+    await sendFailureAlertEmail(checks);
     process.exit(1);
   }
 
-  console.log(`\nAll ${results.length}/${results.length} smoke test checks passed.`);
+  console.log(`\nAll ${checks.length}/${checks.length} smoke test checks passed.`);
 }
 
-main().catch((error) => {
-  console.error("Smoke test crashed:", error instanceof Error ? error.message : String(error));
+main().catch(async (error) => {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error("Smoke test crashed:", message);
+  await sendFailureAlertEmail(checks, message);
   process.exit(1);
 });

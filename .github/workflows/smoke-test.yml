@@ -2,8 +2,8 @@ name: Live MCP Smoke Test
 
 on:
   schedule:
-    # Daily at 08:00 UTC (12:00 Tbilisi)
-    - cron: "0 8 * * *"
+    # Every 6 hours (00:00, 06:00, 12:00, 18:00 UTC)
+    - cron: "0 */6 * * *"
   workflow_dispatch:
 
 jobs:
@@ -23,4 +23,7 @@ jobs:
         env:
           MCP_URL: ${{ secrets.MCP_URL || 'https://gamige-mcp.vercel.app/mcp' }}
           MCP_TOKEN: ${{ secrets.MCP_SMOKE_TOKEN }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+          ALERT_EMAIL_FROM: ${{ secrets.ALERT_EMAIL_FROM }}
         run: node scripts/smoke-test.mjs

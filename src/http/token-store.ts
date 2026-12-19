@@ -2,6 +2,7 @@ import {
   resolveAuthTokenEntries,
   type AuthTokenEntry,
 } from "./auth.js";
+import type { AlertService } from "../monitoring/alerts.js";
 
 export interface UpstashRedisConfig {
   url: string;
@@ -13,6 +14,7 @@ export interface DynamicAuthTokenProviderOptions {
   redis?: UpstashRedisConfig | null;
   cacheTtlMs?: number;
   requestTimeoutMs?: number;
+  alertService?: AlertService | null;
   getEnvTokens?: () => readonly AuthTokenEntry[];
   fetchFn?: typeof fetch;
   now?: () => number;
@@ -175,9 +177,18 @@ export function createDynamicAuthTokenProvider(
       expiresAt = currentTime + cacheTtlMs;
       return mergeTokenEntries(envEntries, fresh);
     } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
       console.warn(
-        `[auth-redis] failed to refresh tokens from Upstash Redis: ${error instanceof Error ? error.message : String(error)}`,
+        `[auth-redis] failed to refresh tokens from Upstash Redis: ${msg}`,
       );
+      options.alertService?.notify({
+        dedupeKey: "redis-auth:refresh_failed",
+        severity: "warning",
+        source: "redis-auth",
+        title: "Failed to refresh auth tokens from Upstash Redis",
+        message: `Dynamic token refresh failed; serving ${cachedRedisEntries !== null ? "stale cached Redis tokens + env fallback" : "env fallback tokens"}.`,
+        details: { error: msg },
+      });
       if (cachedRedisEntries !== null) {
         // Stale-if-error: keep last known Redis tokens and retry soon.
         expiresAt = currentTime + Math.min(cacheTtlMs, 10_000);

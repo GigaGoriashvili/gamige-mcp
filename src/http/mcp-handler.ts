@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { DazogeApiClient } from "../client/dazoge-client.js";
 import type { GamigeApiClient } from "../client/gamige-client.js";
+import type { AlertService } from "../monitoring/alerts.js";
 import { createGamigeMcpServer } from "../mcp/server.js";
 import { authenticateRequest, type AuthTokenEntry } from "./auth.js";
 
@@ -12,6 +13,7 @@ export interface StatelessMcpHandlerOptions {
   dazogeBaseUrl?: string;
   serverName?: string;
   serverVersion?: string;
+  alertService?: AlertService | null;
   getAuthTokens?: () =>
     | readonly AuthTokenEntry[]
     | Promise<readonly AuthTokenEntry[]>;
@@ -152,6 +154,14 @@ export function createStatelessMcpHandler(
       await transport.handleRequest(req, res, parsedBody);
     } catch (error) {
       cleanup();
+      options.alertService?.notify({
+        dedupeKey: "mcp-server:unhandled_error",
+        severity: "critical",
+        source: "mcp-server",
+        title: "Unhandled error in MCP HTTP handler",
+        message: error instanceof Error ? error.message : "Internal server error",
+        details: { method },
+      });
       if (!res.headersSent) {
         sendJson(res, 500, {
           jsonrpc: "2.0",
@@ -162,6 +172,10 @@ export function createStatelessMcpHandler(
           },
           id: null,
         });
+      }
+    } finally {
+      if (options.alertService) {
+        await options.alertService.flush(3_000);
       }
     }
   };

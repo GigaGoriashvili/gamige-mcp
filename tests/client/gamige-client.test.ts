@@ -7,6 +7,7 @@ import {
   GamigeUnexpectedResponseError,
 } from "../../src/client/errors.js";
 import { GamigeApiClient } from "../../src/client/gamige-client.js";
+import { AlertService } from "../../src/monitoring/alerts.js";
 
 function jsonResponse(body: unknown, status = 200, headers?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -369,5 +370,56 @@ describe("GamigeApiClient", () => {
     expect(stale.prices?.[0]?.company).toBe("Lukoil");
     expect(warnSpy).toHaveBeenCalledTimes(1);
     warnSpy.mockRestore();
+  });
+
+  it("fires alerts on gamige schema drift and 5xx errors, but not on barcode 404", async () => {
+    const alertService = new AlertService({
+      config: {
+        resendApiKey: "re_test",
+        to: ["a@example.com"],
+        from: "Gamige Alerts <onboarding@resend.dev>",
+        cooldownSeconds: 60,
+      },
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ id: "1" })),
+    });
+    const notifySpy = vi.spyOn(alertService, "notify");
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. barcode 404 -> no alert
+      .mockResolvedValueOnce(new Response("Not found", { status: 404 }))
+      // 2. search schema drift -> critical alert
+      .mockResolvedValueOnce(jsonResponse({ items: [] }))
+      // 3. upstream 503 -> warning alert
+      .mockResolvedValueOnce(new Response("Down", { status: 503 }));
+
+    const client = new GamigeApiClient({
+      cache: new InMemoryCacheStore(),
+      alertService,
+      fetchFn: fetchMock,
+    });
+
+    expect(await client.lookupBarcode("0000")).toEqual({ product: null });
+    expect(notifySpy).not.toHaveBeenCalled();
+
+    await client.search({ q: "milk" });
+    expect(notifySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: "gamige:schema_drift:search",
+        severity: "critical",
+      }),
+    );
+
+    await expect(client.getCategoryCounts("grocery")).rejects.toBeInstanceOf(
+      GamigeApiError,
+    );
+    expect(notifySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: "gamige:upstream_error:503",
+        severity: "warning",
+      }),
+    );
+
+    await alertService.flush();
   });
 });

@@ -13,6 +13,7 @@ import {
   DazogeRateLimitError,
   DazogeUnexpectedResponseError,
 } from "../../src/client/errors.js";
+import { AlertService } from "../../src/monitoring/alerts.js";
 
 function jsonResp(body: unknown, status = 200, headers?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -180,5 +181,77 @@ describe("DazogeApiClient", () => {
     await expect(client.search({ q: "bread" })).rejects.toBeInstanceOf(
       DazogeUnexpectedResponseError,
     );
+  });
+
+  it("fires alerts on schema drift, float price drift, and WAF errors, but not on 404", async () => {
+    const alertService = new AlertService({
+      config: {
+        resendApiKey: "re_test",
+        to: ["a@example.com"],
+        from: "Gamige Alerts <onboarding@resend.dev>",
+        cooldownSeconds: 60,
+      },
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(jsonResp({ id: "1" })),
+    });
+    const notifySpy = vi.spyOn(alertService, "notify");
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. 404 -> no alert
+      .mockResolvedValueOnce(jsonResp({ error: "not_found" }, 404))
+      // 2. schema drift -> critical alert
+      .mockResolvedValueOnce(jsonResp({ products: [] }))
+      // 3. float price unit drift -> warning alert
+      .mockResolvedValueOnce(
+        jsonResp({
+          items: [
+            { name: "Milk", price: 5.39, href: "/product/1/m", store: { name: "გვირილა" } },
+          ],
+        }),
+      )
+      // 4. WAF HTML -> critical alert
+      .mockResolvedValueOnce(
+        new Response("<html>WAF</html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        }),
+      );
+
+    const client = new DazogeApiClient({
+      cache: new InMemoryCacheStore(),
+      alertService,
+      fetchFn: fetchMock,
+    });
+
+    await client.getProduct("missing-id");
+    expect(notifySpy).not.toHaveBeenCalled();
+
+    await client.search({ q: "milk" });
+    expect(notifySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: "dazoge:schema_drift:search",
+        severity: "critical",
+      }),
+    );
+
+    await client.search({ q: "bread" });
+    expect(notifySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: "dazoge:price_unit_drift",
+        severity: "warning",
+      }),
+    );
+
+    await expect(client.search({ q: "tea" })).rejects.toBeInstanceOf(
+      DazogeUnexpectedResponseError,
+    );
+    expect(notifySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: "dazoge:unexpected_response:/api/search.json",
+        severity: "critical",
+      }),
+    );
+
+    await alertService.flush();
   });
 });
