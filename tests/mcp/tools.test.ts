@@ -542,4 +542,54 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     expect(results[0]?.sources).toEqual(["gamige", "dazoge"]);
     expect(results[0]?.cheapestStore).toEqual({ store: "გვირილა", price: 5.39 });
   });
+
+  it("supports sort='unit_price_asc', updated tool description, and category hints via MCP", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "10",
+            name: "რძე 0.5ლ",
+            prices: { Agrohub: 2.6 },
+            slug: "milk-half",
+            storeType: "grocery",
+          },
+          {
+            id: "11",
+            name: "რძე 2,2% 1ლ",
+            prices: { "2 Nabiji": 2.75 },
+            slug: "milk-1l",
+            storeType: "grocery",
+          },
+        ],
+        total: 2,
+        page: 1,
+        limit: 100,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>();
+
+    const { mcpClient } = await setup(gamigeFetch, dazogeFetch);
+    const { tools } = await mcpClient.listTools();
+    const searchTool = tools.find((t) => t.name === "search_products");
+    expect(searchTool?.description).toContain("unit_price_asc");
+    expect(searchTool?.description).toContain("per-item store prices sorted ascending in GEL");
+
+    const res = parseToolJson(
+      await mcpClient.callTool({
+        name: "search_products",
+        arguments: {
+          q: "რძე",
+          store_type: "grocery",
+          category: "dairy",
+          sort: "unit_price_asc",
+        },
+      }),
+    );
+    const results = res.results as Array<Record<string, unknown>>;
+    expect(results.map((r) => r.id)).toEqual(["11", "10"]);
+    expect(Array.isArray(res.hints)).toBe(true);
+    expect((res.hints as string[]).some((h) => h.includes("dazoge.info"))).toBe(true);
+    expect(res.warnings).toBeUndefined();
+  });
 });

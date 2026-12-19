@@ -6,6 +6,7 @@ import {
   mergeStorePrices,
   PriceAggregatorService,
   scoreDazogeRelevance,
+  scoreQueryRelevance,
 } from "../../src/domain/aggregator.js";
 
 function jsonResp(body: unknown, status = 200): Response {
@@ -308,6 +309,23 @@ describe("scoreDazogeRelevance", () => {
   });
 });
 
+describe("scoreQueryRelevance", () => {
+  it("distinguishes exact word, prefix, Georgian stem, and mid-word noise", () => {
+    expect(scoreQueryRelevance("რძე 2,2% 1ლ", "რძე")).toBe(3);
+    expect(scoreQueryRelevance("სანტე-რძე 3.2% 1ლ", "რძე")).toBe(3);
+    expect(scoreQueryRelevance("შესქელებული რძე 370გრ", "რძე")).toBe(3);
+    expect(scoreQueryRelevance("რძეგადამუშავებული", "რძე")).toBe(2);
+    expect(scoreQueryRelevance("რძის კოქტეილი 180გრ", "რძე")).toBe(1);
+    expect(scoreQueryRelevance("რძიანი ყავა", "რძე")).toBe(1);
+    expect(scoreQueryRelevance("შოკოლადის ბატონი", "შოკოლადი")).toBe(2);
+    expect(scoreQueryRelevance("შოკოლადოვანი ბატონი", "შოკოლადი")).toBe(1);
+    expect(scoreQueryRelevance("ბერძნული იოგურტი", "რძე")).toBe(0);
+    expect(scoreQueryRelevance("მგრძნობიარე ცხვირსახოცი", "რძე")).toBe(0);
+    expect(scoreQueryRelevance("პატარძეული ყველი", "რძე")).toBe(0);
+    expect(scoreQueryRelevance("გრძელი ბრინჯი", "რძე")).toBe(0);
+  });
+});
+
 describe("PriceAggregatorService", () => {
   function createAggregator(
     gamigeFetch: typeof fetch,
@@ -592,5 +610,162 @@ describe("PriceAggregatorService", () => {
     expect(result.comparison?.stores[0]).toMatchObject({ store: "ლიბრე", price: 2.9 });
     expect(result.nutrition?.found).toBe(true);
     expect(result.nutrition?.source).toBe("name");
+  });
+
+  it("filters gamige noise, over-fetches, tiers exact matches, and sorts by normalized unit_price_asc", async () => {
+    const mockResults = [
+      {
+        id: "1",
+        name: "რძის კოქტეილი 180გრ",
+        prices: { "2 Nabiji": 1.5 },
+        slug: "milkshake",
+        storeType: "grocery",
+      },
+      {
+        id: "2",
+        name: "ბერძნული იოგურტი 200გრ",
+        prices: { Europroduct: 1.99 },
+        slug: "greek-yogurt",
+        storeType: "grocery",
+      },
+      {
+        id: "3",
+        name: "შესქელებული რძე 370გრ",
+        prices: { Carrefour: 2.49 },
+        slug: "condensed-milk",
+        storeType: "grocery",
+      },
+      {
+        id: "4",
+        name: "რძე 0.5ლ",
+        prices: { Agrohub: 2.6 },
+        slug: "milk-half",
+        storeType: "grocery",
+      },
+      {
+        id: "5",
+        name: "რძე 2,2% 1ლ",
+        prices: { "2 Nabiji": 2.75 },
+        slug: "milk-22",
+        storeType: "grocery",
+      },
+      {
+        id: "6",
+        name: 'რძე "ატენა" 3,2% 1000მლ',
+        prices: { "2 Nabiji": 2.99 },
+        slug: "atena-milk",
+        storeType: "grocery",
+      },
+    ];
+
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: mockResults,
+        total: mockResults.length,
+        page: 1,
+        limit: 100,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "რძე", page: 1, items: [], hasMore: false }),
+    );
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+
+    // price_asc over-fetches, drops mid-word noise, and puts exact matches before stem matches
+    const priceAsc = await agg.searchProducts({
+      q: "რძე",
+      storeType: "grocery",
+      category: "dairy",
+      sort: "price_asc",
+      limit: 10,
+    });
+    const gamigeUrl = new URL(String(gamigeFetch.mock.calls[0]![0]));
+    expect(gamigeUrl.searchParams.get("limit")).toBe("100");
+    expect(gamigeUrl.searchParams.get("sort")).toBe("price_asc");
+    expect(priceAsc.results.map((r) => r.id)).toEqual(["3", "4", "5", "6", "1"]);
+
+    // unit_price_asc normalizes 100g to 1kg (x10) so 1L milk beats condensed milk 370g
+    const unitAsc = await agg.searchProducts({
+      q: "რძე",
+      storeType: "grocery",
+      category: "dairy",
+      sort: "unit_price_asc",
+      limit: 10,
+    });
+    const unitUrl = new URL(String(gamigeFetch.mock.calls[1]![0]));
+    expect(unitUrl.searchParams.get("sort")).toBe("price_asc");
+    expect(unitUrl.searchParams.get("limit")).toBe("100");
+    expect(unitAsc.results.map((r) => r.id)).toEqual(["5", "6", "4", "3", "1"]);
+  });
+
+  it("preserves Georgian gamige results for cross-script English queries", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "1",
+            name: "სანტე რძე 2.5% 1ლ",
+            prices: { Carrefour: 3.99 },
+            slug: "sante-1",
+            storeType: "grocery",
+          },
+          {
+            id: "2",
+            name: "მილა რძე 3.2% 1ლ",
+            prices: { SPAR: 3.29 },
+            slug: "mila-1",
+            storeType: "grocery",
+          },
+        ],
+        total: 2,
+        page: 1,
+        limit: 100,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "milk", page: 1, items: [], hasMore: false }),
+    );
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "milk",
+      storeType: "grocery",
+      sort: "price_asc",
+    });
+
+    expect(res.results.map((r) => r.id)).toEqual(["2", "1"]);
+  });
+
+  it("emits hints (not warnings) for popular+hasMore and category skipping dazoge", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "1",
+            name: "სანტე რძე 2.5% 1ლ",
+            prices: { Carrefour: 3.99 },
+            slug: "sante-1",
+            storeType: "grocery",
+          },
+        ],
+        total: 231,
+        page: 1,
+        limit: 100,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>();
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "რძე",
+      storeType: "grocery",
+      category: "dairy",
+    });
+
+    expect(res.warnings).toEqual([]);
+    expect(res.hints).toHaveLength(2);
+    expect(res.hints[0]).toContain("unit_price_asc");
+    expect(res.hints[1]).toContain("dazoge.info");
   });
 });

@@ -17,7 +17,7 @@ export function registerSearchProductsTool(
     {
       title: "Search Products",
       description:
-        "Search products and compare prices across Georgian stores aggregated from gamige.com and dazoge.info. Returns canonical Georgian store names, prices sorted ascending in GEL, pre-computed standardized `unitPrice` (per 100g, 1L, 1 tablet, or 1 unit when parseable), cheapest store, discounts, cross-store spread, product links, and source metadata. IMPORTANT: (1) Before filtering by `category`, call `get_categories` first (`grocery` uses English slugs like 'dairy'/'drinks', other sectors use Georgian names; `category` filtering applies to gamige.com only). (2) Call `list_stores` to see supported grocery, pharmacy, and alcohol chains — `store` accepts Georgian names (e.g. 'სუფთა სახლი', 'ორი ნაბიჯი'), English names (e.g. 'Carrefour', 'Libre', 'PSP', 'EE'), or slugs (e.g. 'sufta_saxli', 'ori_nabiji'). (3) Items with `partialStorePrices: true` (from dazoge.info search) only include the single cheapest store; call `compare_product_prices` with their `id` for the full cross-store breakdown. (4) If `priceConflicts` is present on an item, tell the user that active prices differed across sources for that store and advise double-checking in-store. Optional formatting suggestion (soft guideline, adapt freely): lead with a concise readable summary, then a compact Markdown table including `unitPrice.label` when available.",
+        "Search products and compare prices across Georgian stores aggregated from gamige.com and dazoge.info. Returns canonical Georgian store names, per-item store prices sorted ascending in GEL, pre-computed standardized `unitPrice` (per 100g, 1L, 1 tablet, or 1 unit when parseable), cheapest store, discounts, cross-store spread, product links, and source metadata. IMPORTANT: (1) When the user asks for the cheapest price, where to buy, or a price comparison, use `sort: \"unit_price_asc\"` (preferred for groceries/consumables with different pack sizes) or `sort: \"price_asc\"` — do NOT leave the default `popular` sort, which ranks multi-store items first and can hide cheaper single-store budget options. Always check `hints` in the response if present. (2) Before filtering by `category`, call `get_categories` first (`grocery` uses English slugs like 'dairy'/'drinks', other sectors use Georgian names; `category` filtering applies to gamige.com only and skips dazoge.info-exclusive chains). (3) Call `list_stores` to see supported grocery, pharmacy, and alcohol chains — `store` accepts Georgian names (e.g. 'სუფთა სახლი', 'ორი ნაბიჯი'), English names (e.g. 'Carrefour', 'Libre', 'PSP', 'EE'), or slugs (e.g. 'sufta_saxli', 'ori_nabiji'). (4) Items with `partialStorePrices: true` (from dazoge.info search) only include the single cheapest store; call `compare_product_prices` with their `id` for the full cross-store breakdown. (5) If `priceConflicts` is present on an item, tell the user that active prices differed across sources for that store and advise double-checking in-store. Optional formatting suggestion (soft guideline, adapt freely): lead with a concise readable summary, then a compact Markdown table including `unitPrice.label` when available.",
       inputSchema: {
         q: z
           .string()
@@ -42,10 +42,10 @@ export function registerSearchProductsTool(
             "Filter by store name or slug in Georgian or English (e.g. 'კარფური', 'Carrefour', 'სუფთა სახლი', 'ori_nabiji', 'პსპ', 'EE').",
           ),
         sort: z
-          .enum(["popular", "price_asc", "price_desc", "discount", "promo"])
+          .enum(["popular", "price_asc", "unit_price_asc", "price_desc", "discount", "promo"])
           .optional()
           .describe(
-            "Sort order: 'popular' (default), 'price_asc', 'price_desc', 'discount', or 'promo'.",
+            "Sort order: 'popular' (default — ranks by multi-store availability and can hide cheaper single-store items), 'unit_price_asc' (recommended for best value per 1L/1kg/1pc/1tab across pack sizes), 'price_asc' (lowest pack price), 'price_desc', 'discount', or 'promo'.",
           ),
         all_stores: z
           .boolean()
@@ -56,8 +56,8 @@ export function registerSearchProductsTool(
           .int()
           .min(1)
           .max(50)
-          .default(10)
-          .describe("Number of results per page (1-50, default 10)."),
+          .default(20)
+          .describe("Number of results per page (1-50, default 20)."),
         page: z
           .number()
           .int()
@@ -93,6 +93,9 @@ export function registerSearchProductsTool(
         };
         if (result.warnings.length > 0) {
           payload.warnings = result.warnings;
+        }
+        if (result.hints.length > 0) {
+          payload.hints = result.hints;
         }
 
         return jsonResult(payload);
