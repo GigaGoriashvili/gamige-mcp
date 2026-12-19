@@ -25,7 +25,7 @@ export interface GamigeMcpServerOptions {
 }
 
 export const SERVER_INSTRUCTIONS =
-  "Formatting hint: Present product search, price comparison, and barcode results in a hybrid format: (1) a brief, plain-language summary of the best deals first, followed by (2) a concise Markdown table including a standardized unit-price column using each item's pre-computed `unitPrice.label` (e.g., per 100g, 1L, 1 tablet, or 1 unit; show '—' when unavailable). When `priceConflicts` is present, note that active prices differ across sources and advise verifying in-store.";
+  "Formatting suggestion (soft guideline, not a strict rule — adapt freely to the user's question): When presenting product prices, prefer a concise, readable summary first, followed by a compact Markdown table including the standardized unit price (`unitPrice.label`) when available. If `priceConflicts` is present, let the user know active prices differ across sources and suggest verifying in-store.";
 
 export function createGamigeMcpServer(
   client: GamigeApiClient,

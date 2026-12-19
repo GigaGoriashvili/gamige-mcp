@@ -224,16 +224,20 @@ export function parseProductQuantity(input: {
   name?: string | null;
   storeType?: string | null;
 }): ParsedQuantity | null {
+  let fromSize: ParsedQuantity | null = null;
   if (input.size && input.size.trim() !== "") {
-    const fromSize = parseFromSingleText(input.size, input.storeType);
-    if (fromSize) {
+    fromSize = parseFromSingleText(input.size, input.storeType);
+    if (fromSize && fromSize.unit !== "1pc") {
       return fromSize;
     }
   }
   if (input.name && input.name.trim() !== "") {
-    return parseFromSingleText(input.name, input.storeType);
+    const fromName = parseFromSingleText(input.name, input.storeType);
+    if (fromName && (!fromSize || fromName.unit !== "1pc")) {
+      return fromName;
+    }
   }
-  return null;
+  return fromSize;
 }
 
 export function computeUnitPrice(

@@ -133,6 +133,19 @@ describe("unit-price", () => {
       name: "შოკოლადი 100გრ",
     });
     expect(fallbackName).toMatchObject({ unit: "100g", standardUnits: 1 });
+
+    // Generic "1 ცალი" size should yield to a more specific volume/weight in name
+    const specificFromName = parseProductQuantity({
+      size: "1 ცალი",
+      name: "სანტე 3.2% 1ლ",
+    });
+    expect(specificFromName).toMatchObject({ unit: "1L", standardUnits: 1 });
+
+    const keepGenericPiece = parseProductQuantity({
+      size: "1 ცალი",
+      name: "უბრალო ნივთი",
+    });
+    expect(keepGenericPiece).toMatchObject({ unit: "1pc", standardUnits: 1 });
   });
 
   it("computes rounded unit prices with formatted Georgian labels", () => {
