@@ -37,6 +37,7 @@ gamige-mcp/
 ├── api/
 │   └── mcp.ts                     # Vercel Serverless Function (/api/mcp)
 ├── public/
+│   ├── icon.svg                   # Gamige SVG logo (/icon.svg)
 │   └── robots.txt                 # Disallow indexing + explicit Vercel static output dir
 ├── scripts/
 │   ├── manage-users.mjs           # Upstash Redis CLI for user:add / user:remove / user:list
@@ -61,11 +62,15 @@ gamige-mcp/
 │   │   ├── mcp-handler.ts         # Shared Stateless Streamable HTTP MCP handler
 │   │   └── token-store.ts         # Dynamic Upstash Redis token provider (TTL + stale fallback)
 │   ├── mcp/
+│   │   ├── icon.ts                # Inline SVG data URI icon for serverInfo.icons
 │   │   ├── server.ts              # McpServer factory (server name: "Gamige")
 │   │   └── tools/                 # 10 MCP tool definitions
+│   ├── monitoring/
+│   │   ├── alerts.ts              # Resend email AlertService with Redis cooldown
+│   │   └── schemas.ts             # Zod runtime schemas for upstream drift detection
 │   ├── config.ts                  # Environment configuration loader
 │   └── index.ts                   # Local Node.js server entrypoint
-├── tests/                         # Vitest unit & integration tests (11 files, 80 tests)
+├── tests/                         # Vitest unit & integration tests (13 files, 91 tests)
 ├── .env.example                   # Environment variable template (no secrets)
 ├── tsconfig.json                  # TypeScript build config (src -> dist)
 ├── tsconfig.vercel.json           # TypeScript strict typecheck including api/mcp.ts
@@ -173,6 +178,8 @@ curl -i -X POST "https://<your-project>.vercel.app/mcp" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
+> **Note:** After server upgrades that rename the server (`Gamige`), update the icon, or add new tools (like `list_stores`), existing MCP clients may need a **Reconnect / Refresh** (or app restart) to clear their cached `tools/list` and `serverInfo`. Existing tokens continue to work without re-authenticating.
+
 ## Deploying to Vercel
 
 1. Authenticate and link the project:
@@ -217,6 +224,7 @@ curl -i -X POST "https://<your-project>.vercel.app/mcp" \
 | `ALERT_EMAIL_TO` | *(unset)* | Comma-separated recipient email(s) for alerts. |
 | `ALERT_EMAIL_FROM` | `Gamige Alerts <onboarding@resend.dev>` | Sender address used with Resend. |
 | `ALERT_COOLDOWN_SECONDS` | `3600` | Minimum seconds between duplicate alerts per `dedupeKey`. |
+| `MCP_ICON_URL` | *(inline SVG data URI)* | Optional custom HTTPS icon URL for MCP `serverInfo.icons` (also hosted at `/icon.svg`). |
 | `GAMIGE_BASE_URL` | `https://gamige.com` | Upstream gamige.com base URL. |
 | `DAZOGE_BASE_URL` | `https://dazoge.info` | Upstream dazoge.info base URL. |
 | `DAZOGE_ENABLED` | `true` | Set to `false` or `0` to disable `dazoge.info` aggregation. |
