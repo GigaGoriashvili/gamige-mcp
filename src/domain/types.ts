@@ -1,4 +1,7 @@
 import type { DataSource } from "./store-registry.js";
+import type { StandardUnit, UnitPrice } from "./unit-price.js";
+
+export type { StandardUnit, UnitPrice };
 
 export type SourceStatus = "ok" | "skipped" | "error";
 
@@ -31,6 +34,7 @@ export interface StorePriceEntry {
   discountAmount: number | null;
   discountPercent: number | null;
   deltaFromCheapest: number;
+  unitPrice: UnitPrice | null;
   sources: DataSource[];
   priceConflict?: boolean;
 }
@@ -67,6 +71,7 @@ export interface FormattedProduct {
   priceTrend: string | null;
   cheapestStore: StorePriceSummary | null;
   highestPrice: StorePriceSummary | null;
+  unitPrice: UnitPrice | null;
   storeSpread: PriceSpread | null;
   bestDiscount: BestDiscount | null;
   prices: StorePriceEntry[];
@@ -81,6 +86,7 @@ export interface CompareStoreDetail {
   discountAmount: number | null;
   discountPercent: number | null;
   delta: number;
+  unitPrice: UnitPrice | null;
   inStock: boolean;
   url: string | null;
   tradeInPrice: number | null;
@@ -104,6 +110,7 @@ export interface FormattedCompareResult {
   };
   currency: "GEL";
   bestPrice: StorePriceSummary | null;
+  unitPrice: UnitPrice | null;
   priceSpread: {
     minPrice: number;
     maxPrice: number;

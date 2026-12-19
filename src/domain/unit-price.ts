@@ -1,0 +1,260 @@
+export type StandardUnit = "100g" | "1L" | "1pc" | "1tab";
+
+export interface ParsedQuantity {
+  unit: StandardUnit;
+  /** Number of standard units (e.g. 400g -> 4 units of "100g", 500ml -> 0.5 units of "1L"). */
+  standardUnits: number;
+  raw: string;
+}
+
+export interface UnitPrice {
+  price: number;
+  unit: StandardUnit;
+  label: string;
+}
+
+const UNIT_LABEL_SUFFIX: Record<StandardUnit, string> = {
+  "100g": "100გრ",
+  "1L": "1ლ",
+  "1tab": "ტაბ",
+  "1pc": "ც",
+};
+
+const MAX_WEIGHT_GRAMS = 100_000;
+const MAX_VOLUME_LITERS = 1_000;
+const MAX_ITEM_COUNT = 10_000;
+
+function normalizeText(input: string): string {
+  // Convert decimal commas inside numbers (e.g. "0,4" -> "0.4")
+  return input.trim().replace(/(\d),(\d)/g, "$1.$2");
+}
+
+function roundMoney(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function toNumber(raw: string): number {
+  return Number.parseFloat(raw);
+}
+
+function weightToParsed(grams: number, raw: string): ParsedQuantity | null {
+  if (!Number.isFinite(grams) || grams <= 0 || grams > MAX_WEIGHT_GRAMS) {
+    return null;
+  }
+  return {
+    unit: "100g",
+    standardUnits: grams / 100,
+    raw: raw.trim(),
+  };
+}
+
+function volumeToParsed(liters: number, raw: string): ParsedQuantity | null {
+  if (!Number.isFinite(liters) || liters <= 0 || liters > MAX_VOLUME_LITERS) {
+    return null;
+  }
+  return {
+    unit: "1L",
+    standardUnits: liters,
+    raw: raw.trim(),
+  };
+}
+
+function countToParsed(
+  count: number,
+  unit: "1pc" | "1tab",
+  raw: string,
+): ParsedQuantity | null {
+  if (!Number.isFinite(count) || count <= 0 || count > MAX_ITEM_COUNT) {
+    return null;
+  }
+  return {
+    unit,
+    standardUnits: count,
+    raw: raw.trim(),
+  };
+}
+
+function convertWeightAmount(amount: number, unitToken: string): number | null {
+  const u = unitToken.toLowerCase();
+  if (u === "კგ" || u === "kg") {
+    return amount * 1000;
+  }
+  if (u === "გრ" || u === "გრამი" || u === "გრამ" || u === "გ" || u === "g") {
+    return amount;
+  }
+  return null;
+}
+
+function convertVolumeAmount(amount: number, unitToken: string): number | null {
+  const u = unitToken.toLowerCase().replace(/\.$/, "");
+  if (u === "ლიტრი" || u === "ლიტრ" || u === "ლ" || u === "l") {
+    return amount;
+  }
+  if (u === "მლ" || u === "ml") {
+    return amount / 1000;
+  }
+  return null;
+}
+
+function isPrecededByNumberOrLetter(text: string, index: number): boolean {
+  if (index <= 0) {
+    return false;
+  }
+  const ch = text[index - 1]!;
+  return /[0-9a-zA-Zა-ჰ.]/.test(ch);
+}
+
+// 1. Multipack weight or volume: e.g. "2x500მლ", "6×1.5ლ", "4 x 125გრ"
+const MULTIPACK_RE =
+  /(\d+)\s*[x×х*]\s*(\d+(?:\.\d+)?)\s*(კგ|kg|გრ|გრამი|გრამ|გ|g|ლიტრი|ლიტრ|ლ|l|მლ|ml)(?![ა-ჰa-zA-Z])/gi;
+
+// 2. Single weight: exclude mg/mcg dosages via unit list & letter lookahead
+const WEIGHT_RE =
+  /(\d+(?:\.\d+)?)\s*(კგ|kg|გრ|გრამი|გრამ|გ|g)(?![ა-ჰa-zA-Z])/gi;
+
+// 3. Single volume: ensure trailing boundary prevents "ლარი" matching "ლ"
+const VOLUME_RE =
+  /(\d+(?:\.\d+)?)\s*(ლიტრი|ლიტრ|ლ\.?|l|მლ|ml)(?![ა-ჰa-zA-Z])/gi;
+
+// 4a. Explicit pharmacy tablet/capsule units
+const TAB_RE =
+  /(\d+)\s*(ტაბლეტი|ტაბ\.?|აბი|კაფსულა|კაფს\.?|tablets?|tabs?|capsules?|caps?)(?![ა-ჰa-zA-Z])/gi;
+
+// 4b. Pack notation: N20, №30 (only when count >= 6 or pharmacy sector)
+const PACK_N_RE = /(?:^|[\s/(\[-])(?:N|№)\s*(\d+)(?![ა-ჰa-zA-Z\d])/g;
+
+// 5. Piece / unit count
+const PIECE_RE =
+  /(\d+)\s*(ცალი|ცალ|ც\.?|pcs?|pieces?|პაკეტი|პაკ\.?|ამპულა|ფლაკონი)(?![ა-ჰa-zA-Z])/gi;
+
+function parseFromSingleText(
+  rawText: string,
+  storeType: string | null | undefined,
+): ParsedQuantity | null {
+  const text = normalizeText(rawText);
+  if (!text) {
+    return null;
+  }
+
+  // 1. Multipack weight or volume
+  MULTIPACK_RE.lastIndex = 0;
+  for (const match of text.matchAll(MULTIPACK_RE)) {
+    const idx = match.index ?? 0;
+    if (isPrecededByNumberOrLetter(text, idx)) continue;
+    const count = toNumber(match[1]!);
+    const amount = toNumber(match[2]!);
+    const unitToken = match[3]!;
+    if (!Number.isFinite(count) || count <= 0 || count > 1000) continue;
+
+    const grams = convertWeightAmount(amount, unitToken);
+    if (grams !== null) {
+      const parsed = weightToParsed(count * grams, match[0]);
+      if (parsed) return parsed;
+    }
+
+    const liters = convertVolumeAmount(amount, unitToken);
+    if (liters !== null) {
+      const parsed = volumeToParsed(count * liters, match[0]);
+      if (parsed) return parsed;
+    }
+  }
+
+  // 2. Single weight
+  WEIGHT_RE.lastIndex = 0;
+  for (const match of text.matchAll(WEIGHT_RE)) {
+    const idx = match.index ?? 0;
+    if (isPrecededByNumberOrLetter(text, idx)) continue;
+    const amount = toNumber(match[1]!);
+    const grams = convertWeightAmount(amount, match[2]!);
+    if (grams !== null) {
+      const parsed = weightToParsed(grams, match[0]);
+      if (parsed) return parsed;
+    }
+  }
+
+  // 3. Single volume
+  VOLUME_RE.lastIndex = 0;
+  for (const match of text.matchAll(VOLUME_RE)) {
+    const idx = match.index ?? 0;
+    if (isPrecededByNumberOrLetter(text, idx)) continue;
+    const amount = toNumber(match[1]!);
+    const liters = convertVolumeAmount(amount, match[2]!);
+    if (liters !== null) {
+      const parsed = volumeToParsed(liters, match[0]);
+      if (parsed) return parsed;
+    }
+  }
+
+  // 4a. Explicit tablet/capsule count
+  TAB_RE.lastIndex = 0;
+  for (const match of text.matchAll(TAB_RE)) {
+    const idx = match.index ?? 0;
+    if (isPrecededByNumberOrLetter(text, idx)) continue;
+    const count = toNumber(match[1]!);
+    const parsed = countToParsed(count, "1tab", match[0]);
+    if (parsed) return parsed;
+  }
+
+  // 4b. N20 / №30 pharmacy pack notation
+  const isPharmacy = storeType?.trim().toLowerCase() === "pharmacy";
+  PACK_N_RE.lastIndex = 0;
+  for (const match of text.matchAll(PACK_N_RE)) {
+    const count = toNumber(match[1]!);
+    if (count >= 6 || isPharmacy) {
+      const parsed = countToParsed(count, "1tab", match[0].trim());
+      if (parsed) return parsed;
+    }
+  }
+
+  // 5. Generic piece/unit count
+  PIECE_RE.lastIndex = 0;
+  for (const match of text.matchAll(PIECE_RE)) {
+    const idx = match.index ?? 0;
+    if (isPrecededByNumberOrLetter(text, idx)) continue;
+    const count = toNumber(match[1]!);
+    const parsed = countToParsed(count, "1pc", match[0]);
+    if (parsed) return parsed;
+  }
+
+  return null;
+}
+
+export function parseProductQuantity(input: {
+  size?: string | null;
+  name?: string | null;
+  storeType?: string | null;
+}): ParsedQuantity | null {
+  if (input.size && input.size.trim() !== "") {
+    const fromSize = parseFromSingleText(input.size, input.storeType);
+    if (fromSize) {
+      return fromSize;
+    }
+  }
+  if (input.name && input.name.trim() !== "") {
+    return parseFromSingleText(input.name, input.storeType);
+  }
+  return null;
+}
+
+export function computeUnitPrice(
+  price: number,
+  quantity: ParsedQuantity | null,
+): UnitPrice | null {
+  if (
+    !quantity ||
+    !Number.isFinite(price) ||
+    price <= 0 ||
+    !Number.isFinite(quantity.standardUnits) ||
+    quantity.standardUnits <= 0
+  ) {
+    return null;
+  }
+
+  const unitPrice = roundMoney(price / quantity.standardUnits);
+  const suffix = UNIT_LABEL_SUFFIX[quantity.unit];
+  return {
+    price: unitPrice,
+    unit: quantity.unit,
+    label: `${unitPrice.toFixed(2)} ₾/${suffix}`,
+  };
+}

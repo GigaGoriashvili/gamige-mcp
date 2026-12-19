@@ -1,0 +1,174 @@
+import { describe, expect, it } from "vitest";
+import {
+  computeUnitPrice,
+  parseProductQuantity,
+} from "../../src/domain/unit-price.js";
+
+describe("unit-price", () => {
+  it("parses Georgian and English weights to 100g units", () => {
+    expect(parseProductQuantity({ size: "400გრ" })).toMatchObject({
+      unit: "100g",
+      standardUnits: 4,
+    });
+    expect(parseProductQuantity({ size: "0.4 კგ" })).toMatchObject({
+      unit: "100g",
+      standardUnits: 4,
+    });
+    expect(parseProductQuantity({ size: "0,5კგ" })).toMatchObject({
+      unit: "100g",
+      standardUnits: 5,
+    });
+    expect(parseProductQuantity({ size: "500g" })).toMatchObject({
+      unit: "100g",
+      standardUnits: 5,
+    });
+    expect(parseProductQuantity({ size: "1kg" })).toMatchObject({
+      unit: "100g",
+      standardUnits: 10,
+    });
+  });
+
+  it("parses Georgian and English volumes to 1L units", () => {
+    expect(parseProductQuantity({ name: "სანტე-რძე 3.2% 1ლ" })).toMatchObject({
+      unit: "1L",
+      standardUnits: 1,
+    });
+    expect(parseProductQuantity({ name: "სანტე-რძე 3.2% 1 ლ." })).toMatchObject({
+      unit: "1L",
+      standardUnits: 1,
+    });
+    expect(parseProductQuantity({ size: "900მლ" })).toMatchObject({
+      unit: "1L",
+      standardUnits: 0.9,
+    });
+    expect(parseProductQuantity({ size: "1,5 ლ" })).toMatchObject({
+      unit: "1L",
+      standardUnits: 1.5,
+    });
+    expect(parseProductQuantity({ size: "500ml" })).toMatchObject({
+      unit: "1L",
+      standardUnits: 0.5,
+    });
+    expect(parseProductQuantity({ size: "1L" })).toMatchObject({
+      unit: "1L",
+      standardUnits: 1,
+    });
+  });
+
+  it("parses multipacks cleanly", () => {
+    expect(parseProductQuantity({ name: "იოგურტი 4x125გრ" })).toMatchObject({
+      unit: "100g",
+      standardUnits: 5,
+    });
+    expect(parseProductQuantity({ name: "წყალი 6×1.5ლ" })).toMatchObject({
+      unit: "1L",
+      standardUnits: 9,
+    });
+    expect(parseProductQuantity({ size: "2x500მლ" })).toMatchObject({
+      unit: "1L",
+      standardUnits: 1,
+    });
+  });
+
+  it("parses pharmacy tablets/capsules and ignores mg dosages", () => {
+    expect(parseProductQuantity({ name: "ვიტამინი C 30 ტაბლეტი" })).toMatchObject({
+      unit: "1tab",
+      standardUnits: 30,
+    });
+    expect(parseProductQuantity({ name: "იბუპროფენი 400მგ N20" })).toMatchObject({
+      unit: "1tab",
+      standardUnits: 20,
+    });
+    expect(
+      parseProductQuantity({ name: "მედიკამენტი 200mg №30", storeType: "pharmacy" }),
+    ).toMatchObject({
+      unit: "1tab",
+      standardUnits: 30,
+    });
+    expect(parseProductQuantity({ name: "წამალი 20 აბი" })).toMatchObject({
+      unit: "1tab",
+      standardUnits: 20,
+    });
+    expect(
+      parseProductQuantity({ name: "ასპირინი N4", storeType: "pharmacy" }),
+    ).toMatchObject({
+      unit: "1tab",
+      standardUnits: 4,
+    });
+  });
+
+  it("parses generic piece counts", () => {
+    expect(parseProductQuantity({ name: "კვერცხი 10 ცალი" })).toMatchObject({
+      unit: "1pc",
+      standardUnits: 10,
+    });
+    expect(parseProductQuantity({ size: "12 ც." })).toMatchObject({
+      unit: "1pc",
+      standardUnits: 12,
+    });
+    expect(parseProductQuantity({ size: "20 pcs" })).toMatchObject({
+      unit: "1pc",
+      standardUnits: 20,
+    });
+  });
+
+  it("guards against false positives (currency, percentage, diaper sizes, barcodes)", () => {
+    expect(parseProductQuantity({ name: "სასაჩუქრე ბარათი 10 ლარი" })).toBeNull();
+    expect(parseProductQuantity({ name: "რძე 3.2%" })).toBeNull();
+    expect(parseProductQuantity({ name: "საფენი N4", storeType: "grocery" })).toBeNull();
+    expect(parseProductQuantity({ name: "პროდუქტი 4860051004237" })).toBeNull();
+    expect(parseProductQuantity({ name: "აბი 400მგ" })).toBeNull();
+    expect(parseProductQuantity({ name: "nikora_NKR3045477" })).toBeNull();
+  });
+
+  it("prefers size over name and falls back to name when size is unparseable", () => {
+    const fromSize = parseProductQuantity({
+      size: "0.5 ლ",
+      name: "წვენი 1 ლ",
+    });
+    expect(fromSize).toMatchObject({ unit: "1L", standardUnits: 0.5 });
+
+    const fallbackName = parseProductQuantity({
+      size: "Standard",
+      name: "შოკოლადი 100გრ",
+    });
+    expect(fallbackName).toMatchObject({ unit: "100g", standardUnits: 1 });
+  });
+
+  it("computes rounded unit prices with formatted Georgian labels", () => {
+    expect(
+      computeUnitPrice(2, parseProductQuantity({ size: "400გრ" })),
+    ).toEqual({
+      price: 0.5,
+      unit: "100g",
+      label: "0.50 ₾/100გრ",
+    });
+
+    expect(
+      computeUnitPrice(4.99, parseProductQuantity({ size: "900მლ" })),
+    ).toEqual({
+      price: 5.54,
+      unit: "1L",
+      label: "5.54 ₾/1ლ",
+    });
+
+    expect(
+      computeUnitPrice(12, parseProductQuantity({ name: "ვიტამინი 30 ტაბლეტი" })),
+    ).toEqual({
+      price: 0.4,
+      unit: "1tab",
+      label: "0.40 ₾/ტაბ",
+    });
+
+    expect(
+      computeUnitPrice(5, parseProductQuantity({ name: "კვერცხი 10 ცალი" })),
+    ).toEqual({
+      price: 0.5,
+      unit: "1pc",
+      label: "0.50 ₾/ც",
+    });
+
+    expect(computeUnitPrice(0, parseProductQuantity({ size: "500გრ" }))).toBeNull();
+    expect(computeUnitPrice(5, null)).toBeNull();
+  });
+});

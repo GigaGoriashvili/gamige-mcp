@@ -32,6 +32,11 @@ import {
   resolveStoreQuery,
   type DataSource,
 } from "./store-registry.js";
+import {
+  computeUnitPrice,
+  parseProductQuantity,
+  type ParsedQuantity,
+} from "./unit-price.js";
 import type {
   BestDiscount,
   CompareStoreDetail,
@@ -162,6 +167,7 @@ function pickBestOldPrice(
 export function mergeStorePrices(
   gamigeOffers: RawStoreOffer[],
   dazogeOffers: RawStoreOffer[],
+  quantity: ParsedQuantity | null = null,
 ): MergedStoreOffersResult {
   const gamigeByStore = new Map<string, RawStoreOffer>();
   for (const offer of gamigeOffers) {
@@ -207,7 +213,7 @@ export function mergeStorePrices(
   ]);
 
   const rawMerged: Array<
-    Omit<CompareStoreDetail, "delta" | "discountAmount" | "discountPercent">
+    Omit<CompareStoreDetail, "delta" | "discountAmount" | "discountPercent" | "unitPrice">
   > = [];
   const priceConflicts: PriceConflictSummary[] = [];
 
@@ -380,6 +386,7 @@ export function mergeStorePrices(
       discountAmount: discount.discountAmount,
       discountPercent: discount.discountPercent,
       delta: minPrice !== null ? roundMoney(entry.price - minPrice) : 0,
+      unitPrice: computeUnitPrice(entry.price, quantity),
       inStock: entry.inStock,
       url: entry.url,
       tradeInPrice: entry.tradeInPrice,
@@ -399,6 +406,7 @@ export function mergeStorePrices(
       discountAmount: s.discountAmount,
       discountPercent: s.discountPercent,
       deltaFromCheapest: s.delta,
+      unitPrice: s.unitPrice,
       sources: s.sources,
     };
     if (s.priceConflict) {
@@ -639,15 +647,21 @@ export class PriceAggregatorService {
     }
 
     const offer = rawOfferFromDazogeSearchItem(item);
-    const merged = mergeStorePrices([], [offer]);
+    const size = item.volume?.trim() ? item.volume.trim() : null;
+    const storeType = inferDazogeStoreType(item.store?.name ?? "");
+    const quantity = parseProductQuantity({
+      size,
+      name: item.name,
+      storeType,
+    });
+    const merged = mergeStorePrices([], [offer], quantity);
     const dazogeUrl = buildDazogeProductUrl(this.dazogeBaseUrl, item.href);
     const barcode = isStandardBarcode(rawId) ? rawId : null;
-    const storeType = inferDazogeStoreType(item.store?.name ?? "");
 
     return {
       id: makeDazogeCompositeId(rawId),
       name: item.name,
-      size: item.volume?.trim() ? item.volume.trim() : null,
+      size,
       category: null,
       storeType,
       barcode,
@@ -658,6 +672,9 @@ export class PriceAggregatorService {
       priceTrend: null,
       cheapestStore: merged.bestPrice,
       highestPrice: merged.highestPrice,
+      unitPrice: merged.bestPrice
+        ? computeUnitPrice(merged.bestPrice.price, quantity)
+        : null,
       storeSpread: null,
       bestDiscount: merged.bestDiscount,
       prices: merged.priceEntries,
@@ -670,16 +687,22 @@ export class PriceAggregatorService {
     dazogeProduct: DazogeProductResponse,
   ): FormattedProduct {
     const offers = rawOffersFromDazogeProduct(dazogeProduct);
-    const merged = mergeStorePrices([], offers);
-    const dazogeUrl = buildDazogeProductUrl(this.dazogeBaseUrl, dazogeProduct.href);
-    const barcode = isStandardBarcode(rawId) ? rawId : null;
+    const size = dazogeProduct.volume?.trim() ? dazogeProduct.volume.trim() : null;
     const firstStoreName = dazogeProduct.prices[0]?.store_name ?? "";
     const storeType = firstStoreName ? inferDazogeStoreType(firstStoreName) : null;
+    const quantity = parseProductQuantity({
+      size,
+      name: dazogeProduct.name,
+      storeType,
+    });
+    const merged = mergeStorePrices([], offers, quantity);
+    const dazogeUrl = buildDazogeProductUrl(this.dazogeBaseUrl, dazogeProduct.href);
+    const barcode = isStandardBarcode(rawId) ? rawId : null;
 
     return {
       id: makeDazogeCompositeId(rawId),
       name: dazogeProduct.name,
-      size: dazogeProduct.volume?.trim() ? dazogeProduct.volume.trim() : null,
+      size,
       category: null,
       storeType,
       barcode,
@@ -690,6 +713,9 @@ export class PriceAggregatorService {
       priceTrend: null,
       cheapestStore: merged.bestPrice,
       highestPrice: merged.highestPrice,
+      unitPrice: merged.bestPrice
+        ? computeUnitPrice(merged.bestPrice.price, quantity)
+        : null,
       storeSpread: merged.storeSpread,
       bestDiscount: merged.bestDiscount,
       prices: merged.priceEntries,
@@ -722,11 +748,27 @@ export class PriceAggregatorService {
       };
     }
 
+    const firstDazogeStore = dazogeProduct?.prices[0]?.store_name ?? "";
+    const productName = gamigeCompare?.product.name ?? dazogeProduct?.name ?? "";
+    const productSize =
+      gamigeCompare?.product.size?.trim() ||
+      dazogeProduct?.volume?.trim() ||
+      null;
+    const productStoreType =
+      gamigeCompare?.product.storeType?.trim() ||
+      (firstDazogeStore ? inferDazogeStoreType(firstDazogeStore) : null);
+
+    const quantity = parseProductQuantity({
+      size: productSize,
+      name: productName,
+      storeType: productStoreType,
+    });
+
     const gamigeOffers = gamigeCompare
       ? rawOffersFromGamigeCompare(gamigeCompare, gamigeUrls)
       : [];
     const dazogeOffers = dazogeProduct ? rawOffersFromDazogeProduct(dazogeProduct) : [];
-    const merged = mergeStorePrices(gamigeOffers, dazogeOffers);
+    const merged = mergeStorePrices(gamigeOffers, dazogeOffers, quantity);
 
     const urls: ProductUrls = {};
     const sources: DataSource[] = [];
@@ -754,20 +796,13 @@ export class PriceAggregatorService {
       ? String(gamigeCompare.product.id)
       : makeDazogeCompositeId(dazogeRawId ?? "");
 
-    const firstDazogeStore = dazogeProduct?.prices[0]?.store_name ?? "";
-
     const result: FormattedCompareResult = {
       product: {
         id,
-        name: gamigeCompare?.product.name ?? dazogeProduct?.name ?? "",
-        size:
-          gamigeCompare?.product.size?.trim() ||
-          dazogeProduct?.volume?.trim() ||
-          null,
+        name: productName,
+        size: productSize,
         category: gamigeCompare?.product.category?.trim() || null,
-        storeType:
-          gamigeCompare?.product.storeType?.trim() ||
-          (firstDazogeStore ? inferDazogeStoreType(firstDazogeStore) : null),
+        storeType: productStoreType,
         barcode,
         url: primaryUrl,
         urls,
@@ -780,6 +815,9 @@ export class PriceAggregatorService {
       },
       currency: "GEL",
       bestPrice: merged.bestPrice,
+      unitPrice: merged.bestPrice
+        ? computeUnitPrice(merged.bestPrice.price, quantity)
+        : null,
       priceSpread: merged.comparePriceSpread,
       priceConflicts: merged.priceConflicts,
       stores: merged.stores,
@@ -955,17 +993,27 @@ export class PriceAggregatorService {
 
         const gamigeOffers = rawOffersFromGamigeProduct(rawGamige);
         const dazogeOffer = rawOfferFromDazogeSearchItem(item);
-        const merged = mergeStorePrices(gamigeOffers, [dazogeOffer]);
+        const mergedSize = existingFormatted.size ?? (item.volume?.trim() || null);
+        const quantity = parseProductQuantity({
+          size: mergedSize,
+          name: existingFormatted.name || item.name,
+          storeType: existingFormatted.storeType,
+        });
+        const merged = mergeStorePrices(gamigeOffers, [dazogeOffer], quantity);
         const dazogeUrl = buildDazogeProductUrl(this.dazogeBaseUrl, item.href);
 
         gamigeFormatted[idx] = {
           ...existingFormatted,
+          size: mergedSize,
           urls: { ...existingFormatted.urls, dazoge: dazogeUrl },
           sources: existingFormatted.sources.includes("dazoge")
             ? existingFormatted.sources
             : [...existingFormatted.sources, "dazoge"],
           cheapestStore: merged.bestPrice,
           highestPrice: merged.highestPrice,
+          unitPrice: merged.bestPrice
+            ? computeUnitPrice(merged.bestPrice.price, quantity)
+            : null,
           storeSpread: merged.storeSpread,
           bestDiscount: merged.bestDiscount,
           prices: merged.priceEntries,
@@ -1301,15 +1349,25 @@ export class PriceAggregatorService {
           ? rawOffersFromGamigeCompare(gamigeCompare, gamigeUrls)
           : rawOffersFromGamigeProduct(gamigeProduct);
         const dazogeOffers = rawOffersFromDazogeProduct(dazogeProduct);
-        const merged = mergeStorePrices(gamigeOffers, dazogeOffers);
+        const mergedSize = base.size ?? (dazogeProduct.volume?.trim() || null);
+        const quantity = parseProductQuantity({
+          size: mergedSize,
+          name: base.name || dazogeProduct.name,
+          storeType: base.storeType,
+        });
+        const merged = mergeStorePrices(gamigeOffers, dazogeOffers, quantity);
         const dazogeUrl = buildDazogeProductUrl(this.dazogeBaseUrl, dazogeProduct.href);
 
         formattedProduct = {
           ...base,
+          size: mergedSize,
           urls: { ...base.urls, dazoge: dazogeUrl },
           sources: ["gamige", "dazoge"],
           cheapestStore: merged.bestPrice,
           highestPrice: merged.highestPrice,
+          unitPrice: merged.bestPrice
+            ? computeUnitPrice(merged.bestPrice.price, quantity)
+            : null,
           storeSpread: merged.storeSpread,
           bestDiscount: merged.bestDiscount,
           prices: merged.priceEntries,

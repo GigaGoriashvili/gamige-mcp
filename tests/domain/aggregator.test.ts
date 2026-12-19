@@ -385,6 +385,11 @@ describe("PriceAggregatorService", () => {
     expect(mergedItem.id).toBe("101");
     expect(mergedItem.sources).toEqual(["gamige", "dazoge"]);
     expect(mergedItem.cheapestStore).toEqual({ store: "გვირილა", price: 5.39 });
+    expect(mergedItem.unitPrice).toEqual({
+      price: 5.39,
+      unit: "1L",
+      label: "5.39 ₾/1ლ",
+    });
     expect(mergedItem.prices.map((p) => p.store)).toEqual(["გვირილა", "კარფური"]);
     expect(mergedItem.urls.gamige).toBe("https://gamige.com/p/sante-milk");
     expect(mergedItem.urls.dazoge).toBe("https://dazoge.info/product/4860051003018/sante");
@@ -535,6 +540,11 @@ describe("PriceAggregatorService", () => {
     expect(merged.product.sources).toEqual(["gamige", "dazoge"]);
     expect(merged.priceConflicts).toHaveLength(1);
     expect(merged.priceConflicts[0]?.store).toBe("გუდვილი");
+    expect(merged.unitPrice).toEqual({
+      price: 0.5,
+      unit: "100g",
+      label: "0.50 ₾/100გრ",
+    });
     expect(merged.stores).toHaveLength(3); // გუდვილი (dazoge), გუდვილი (gamige), ლიბრე (dazoge)
 
     // Synthetic ID queries dazoge only

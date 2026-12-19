@@ -9,6 +9,7 @@ Ready for both **Vercel Serverless (Hobby)** deployment and local Node.js / Expr
 - **10 unified MCP tools** — the agent uses a single interface while server-side aggregation merges `gamige.com` and `dazoge.info` (including 25 grocery, pharmacy, and alcohol chains with Georgian canonical store names).
 - **Smart source routing & fault isolation**: skips irrelevant upstreams (e.g. `dazoge`-only stores and `alcohol` route to `dazoge.info`; `electronics` and `category` filters route to `gamige.com`), and uses `Promise.allSettled` so an outage on one source never breaks the other.
 - **Barcode merging & symmetric conflict reporting**: merges identical EAN/UPC barcodes across sources, deduplicates matching prices, prefers the single in-stock source when only one reports `inStock: true`, and emits both entries with `priceConflicts` when both sources report `inStock: true` with different prices.
+- **Standardized unit-price calculation & hybrid formatting hint**: parses Georgian/English weights, volumes, multipacks, piece counts, and pharmacy tablet packs (`src/domain/unit-price.ts`) to return exact server-computed `unitPrice` fields (per `100გრ`, `1ლ`, `ტაბ`, or `ც`), paired with MCP `instructions` encouraging a brief best-deals summary followed by a Markdown table.
 - **Explicit coverage disclaimers**: `gamige.com`-only tools include disclaimers in both tool descriptions and response metadata (`coverageNote`).
 - **Stateless Streamable HTTP** (`POST`, `GET`, `DELETE`, `OPTIONS` CORS preflight) with zero in-memory session storage — safe for serverless environments.
 - **Multi-user token authentication** supporting both static env vars (`MCP_AUTH_TOKENS`) and dynamic **Upstash Redis** tokens (add/rotate/remove users **without redeploying**), accepting `Authorization: Bearer <token>` and `?token=<token>` via `crypto.timingSafeEqual`.
@@ -55,7 +56,8 @@ gamige-mcp/
 │   │   ├── aggregator.ts          # PriceAggregatorService (routing, merge, conflicts, noise filter)
 │   │   ├── formatters.ts          # Canonical Georgian formatting & discount math
 │   │   ├── store-registry.ts      # 25-store canonical registry & alias resolver
-│   │   └── types.ts               # Unified domain output models
+│   │   ├── types.ts               # Unified domain output models
+│   │   └── unit-price.ts          # Standardized unit-price parser (100g/1L/1tab/1pc)
 │   ├── http/
 │   │   ├── app.ts                 # Local Express app (/mcp + /health)
 │   │   ├── auth.ts                # Multi-user timing-safe token auth (Bearer + ?token=)
@@ -70,7 +72,7 @@ gamige-mcp/
 │   │   └── schemas.ts             # Zod runtime schemas for upstream drift detection
 │   ├── config.ts                  # Environment configuration loader
 │   └── index.ts                   # Local Node.js server entrypoint
-├── tests/                         # Vitest unit & integration tests (13 files, 91 tests)
+├── tests/                         # Vitest unit & integration tests (14 files, 99 tests)
 ├── .env.example                   # Environment variable template (no secrets)
 ├── tsconfig.json                  # TypeScript build config (src -> dist)
 ├── tsconfig.vercel.json           # TypeScript strict typecheck including api/mcp.ts

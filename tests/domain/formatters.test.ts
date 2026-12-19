@@ -59,6 +59,16 @@ describe("formatters", () => {
       "გუდვილი",
     ]);
     expect(formatted.prices[1]?.deltaFromCheapest).toBe(7);
+    expect(formatted.unitPrice).toEqual({
+      price: 25.9,
+      unit: "1L",
+      label: "25.90 ₾/1ლ",
+    });
+    expect(formatted.prices[0]?.unitPrice).toEqual({
+      price: 25.9,
+      unit: "1L",
+      label: "25.90 ₾/1ლ",
+    });
     expect(formatted.url).toBe("https://gamige.com/p/basso-7541");
     expect(formatted.urls).toEqual({ gamige: "https://gamige.com/p/basso-7541" });
     expect(formatted.sources).toEqual(["gamige"]);

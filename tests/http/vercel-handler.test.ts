@@ -107,6 +107,7 @@ describe("Vercel /api/mcp stateless handler", () => {
     expect(initRes.status).toBe(200);
     const initJson = (await initRes.json()) as {
       result: {
+        instructions?: string;
         serverInfo: {
           name: string;
           icons?: Array<{ src: string; mimeType?: string }>;
@@ -114,6 +115,8 @@ describe("Vercel /api/mcp stateless handler", () => {
       };
     };
     expect(initJson.result.serverInfo.name).toBe("Gamige");
+    expect(initJson.result.instructions).toContain("Markdown table");
+    expect(initJson.result.instructions).toContain("unitPrice.label");
     const icons = initJson.result.serverInfo.icons ?? [];
     expect(icons.length).toBeGreaterThanOrEqual(4);
     expect(icons[0]).toMatchObject({

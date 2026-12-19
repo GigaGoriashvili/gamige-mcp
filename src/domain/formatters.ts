@@ -8,6 +8,7 @@ import type {
   GamigeRawAnalysisResponse,
 } from "../client/types.js";
 import { canonicalizeStoreName } from "./store-registry.js";
+import { computeUnitPrice, parseProductQuantity } from "./unit-price.js";
 import type {
   BestDiscount,
   CompareStoreDetail,
@@ -105,6 +106,11 @@ export function formatProduct(
   const minPrice = cheapestEntry ? cheapestEntry[1].price : null;
 
   let bestDiscount: BestDiscount | null = null;
+  const quantity = parseProductQuantity({
+    size: product.size,
+    name: product.name,
+    storeType: product.storeType,
+  });
 
   const prices: StorePriceEntry[] = rawEntries.map(([store, entry]) => {
     const price = entry.price;
@@ -133,6 +139,7 @@ export function formatProduct(
       discountAmount: discount.discountAmount,
       discountPercent: discount.discountPercent,
       deltaFromCheapest: minPrice !== null ? roundMoney(price - minPrice) : 0,
+      unitPrice: computeUnitPrice(price, quantity),
       sources: ["gamige"],
     };
   });
@@ -169,6 +176,9 @@ export function formatProduct(
     highestPrice: highestEntry
       ? { store: highestEntry[0], price: highestEntry[1].price }
       : null,
+    unitPrice: cheapestEntry
+      ? computeUnitPrice(cheapestEntry[1].price, quantity)
+      : null,
     storeSpread,
     bestDiscount,
     prices,
@@ -197,6 +207,11 @@ export function formatCompareResult(
   );
 
   const minPrice = sortedRaw[0]?.price;
+  const quantity = parseProductQuantity({
+    size: compare.product.size,
+    name: compare.product.name,
+    storeType: compare.product.storeType,
+  });
 
   const stores: CompareStoreDetail[] = sortedRaw.map((entry) => {
     const canonicalStore = canonicalizeStoreName(entry.store);
@@ -222,6 +237,7 @@ export function formatCompareResult(
       discountAmount: discount.discountAmount,
       discountPercent: discount.discountPercent,
       delta,
+      unitPrice: computeUnitPrice(price, quantity),
       inStock: Boolean(entry.inStock),
       url: urlEntry?.url?.trim() ? urlEntry.url.trim() : null,
       tradeInPrice:
@@ -277,6 +293,7 @@ export function formatCompareResult(
     },
     currency: "GEL",
     bestPrice,
+    unitPrice: bestPrice ? computeUnitPrice(bestPrice.price, quantity) : null,
     priceSpread,
     priceConflicts: [],
     stores,

@@ -24,20 +24,28 @@ export interface GamigeMcpServerOptions {
   iconUrl?: string;
 }
 
+export const SERVER_INSTRUCTIONS =
+  "Formatting hint: Present product search, price comparison, and barcode results in a hybrid format: (1) a brief, plain-language summary of the best deals first, followed by (2) a concise Markdown table including a standardized unit-price column using each item's pre-computed `unitPrice.label` (e.g., per 100g, 1L, 1 tablet, or 1 unit; show '—' when unavailable). When `priceConflicts` is present, note that active prices differ across sources and advise verifying in-store.";
+
 export function createGamigeMcpServer(
   client: GamigeApiClient,
   options: GamigeMcpServerOptions = {},
 ): McpServer {
   const serverName = options.name ?? "Gamige";
-  const server = new McpServer({
-    name: serverName,
-    title: options.title ?? serverName,
-    version: options.version ?? "0.1.0",
-    description:
-      "Georgian retail price aggregator across gamige.com and dazoge.info.",
-    websiteUrl: "https://gamige.com",
-    icons: getServerIcons(options.iconUrl ?? process.env.MCP_ICON_URL),
-  });
+  const server = new McpServer(
+    {
+      name: serverName,
+      title: options.title ?? serverName,
+      version: options.version ?? "0.1.0",
+      description:
+        "Georgian retail price aggregator across gamige.com and dazoge.info.",
+      websiteUrl: "https://gamige.com",
+      icons: getServerIcons(options.iconUrl ?? process.env.MCP_ICON_URL),
+    },
+    {
+      instructions: SERVER_INSTRUCTIONS,
+    },
+  );
 
   const baseUrl = options.baseUrl ?? client.baseUrl;
   const aggregator = new PriceAggregatorService(client, options.dazogeClient ?? null, {
