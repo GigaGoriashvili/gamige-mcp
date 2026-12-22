@@ -27,7 +27,7 @@ export function jsonResult(payload: unknown): CallToolResult {
     content: [
       {
         type: "text",
-        text: JSON.stringify(payload, null, 2),
+        text: JSON.stringify(payload),
       },
     ],
   };

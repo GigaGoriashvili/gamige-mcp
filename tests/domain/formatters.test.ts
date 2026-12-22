@@ -3,6 +3,7 @@ import {
   buildGamigeProductUrl,
   formatBranches,
   formatCategories,
+  formatCompactSearchProduct,
   formatCompareResult,
   formatFuelPrices,
   formatMobileTariffs,
@@ -237,5 +238,54 @@ describe("formatters", () => {
       { store: "A", name: "A1", address: "Addr A", lat: 41.7, lng: 44.8, distanceKm: 1.1 },
     ]);
     expect(sorted.map((b) => b.store)).toEqual(["A", "კარფური"]);
+  });
+
+  it("formats compact search product retaining full details and omitting bloat", () => {
+    const formatted = formatProduct(
+      {
+        id: "7541",
+        name: "სანტე რძე 3.2% ულტრაპასტერიზებული 1ლ",
+        size: "1ლ",
+        category: "dairy",
+        prices: { "2 Nabiji": 5.39, Carrefour: 5.8 },
+        oldPrices: { "2 Nabiji": 5.95 },
+        barcode: "4860051003018",
+        slug: "sante-milk",
+        storeType: "grocery",
+        image: "https://example.com/milk.jpg",
+        priceTrend: "stable",
+      },
+      "https://gamige.com",
+    );
+    formatted.storeCount = 5;
+
+    const compact = formatCompactSearchProduct(formatted);
+    expect(compact).toEqual({
+      id: "7541",
+      name: "სანტე რძე 3.2% ულტრაპასტერიზებული 1ლ",
+      size: "1ლ",
+      category: "dairy",
+      barcode: "4860051003018",
+      cheapestStore: { store: "ორი ნაბიჯი", price: 5.39 },
+      unitPrice: "5.39 ₾/1ლ",
+      bestDiscount: {
+        store: "ორი ნაბიჯი",
+        price: 5.39,
+        oldPrice: 5.95,
+        discountPercent: 9.41,
+      },
+      storeCount: 5,
+      prices: [
+        { store: "ორი ნაბიჯი", price: 5.39, oldPrice: 5.95 },
+        { store: "კარფური", price: 5.8 },
+      ],
+      url: "https://gamige.com/p/sante-milk",
+      sources: ["gamige"],
+    });
+    expect("image" in compact).toBe(false);
+    expect("urls" in compact).toBe(false);
+    expect("priceTrend" in compact).toBe(false);
+    expect("storeSpread" in compact).toBe(false);
+    expect("highestPrice" in compact).toBe(false);
   });
 });

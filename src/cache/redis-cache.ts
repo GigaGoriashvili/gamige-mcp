@@ -1,0 +1,182 @@
+import type { CacheStore } from "./cache-store.js";
+import { InMemoryCacheStore } from "./memory-cache.js";
+
+export interface RedisCacheConfig {
+  url: string;
+  token: string;
+}
+
+export interface TieredRedisCacheOptions {
+  l1?: CacheStore;
+  redis?: RedisCacheConfig | null;
+  keyPrefix?: string;
+  requestTimeoutMs?: number;
+  maxValueBytes?: number;
+  l2TtlResolver?: (key: string, ttlMs: number) => number;
+  shouldWriteL2?: (key: string, value: unknown) => boolean;
+  fetchFn?: typeof fetch;
+}
+
+const DEFAULT_KEY_PREFIX = "mcp:cache:";
+const DEFAULT_REQUEST_TIMEOUT_MS = 1_500;
+const DEFAULT_MAX_VALUE_BYTES = 256_000;
+const DEFAULT_SEARCH_L2_MIN_TTL_MS = 900_000;
+
+function defaultL2TtlResolver(key: string, ttlMs: number): number {
+  if (key.includes(":search:")) {
+    return Math.max(ttlMs, DEFAULT_SEARCH_L2_MIN_TTL_MS);
+  }
+  return ttlMs;
+}
+
+function defaultShouldWriteL2(key: string, value: unknown): boolean {
+  // Never persist empty dazoge search results in L2 Redis (may be transient soft-throttling).
+  if (key.startsWith("dazoge:search:") && value && typeof value === "object") {
+    const items = (value as { items?: unknown }).items;
+    if (Array.isArray(items) && items.length === 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Lightweight two-tier cache: fast in-memory L1 backed by optional Upstash Redis REST L2.
+ * All Redis errors are non-fatal so upstream serving continues smoothly during outages.
+ * `clear()` intentionally clears L1 only and never flushes shared Redis state.
+ */
+export class TieredRedisCacheStore implements CacheStore {
+  private readonly l1: CacheStore;
+  private readonly redis: RedisCacheConfig | null;
+  private readonly keyPrefix: string;
+  private readonly requestTimeoutMs: number;
+  private readonly maxValueBytes: number;
+  private readonly l2TtlResolver: (key: string, ttlMs: number) => number;
+  private readonly shouldWriteL2: (key: string, value: unknown) => boolean;
+  private readonly fetchFn: typeof fetch;
+
+  constructor(options: TieredRedisCacheOptions = {}) {
+    this.l1 = options.l1 ?? new InMemoryCacheStore();
+    this.redis = options.redis
+      ? {
+          url: options.redis.url.replace(/\/+$/, ""),
+          token: options.redis.token,
+        }
+      : null;
+    this.keyPrefix = options.keyPrefix ?? DEFAULT_KEY_PREFIX;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.maxValueBytes = options.maxValueBytes ?? DEFAULT_MAX_VALUE_BYTES;
+    this.l2TtlResolver = options.l2TtlResolver ?? defaultL2TtlResolver;
+    this.shouldWriteL2 = options.shouldWriteL2 ?? defaultShouldWriteL2;
+    this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis);
+  }
+
+  private fullKey(key: string): string {
+    return `${this.keyPrefix}${key}`;
+  }
+
+  private async runRedisCommand(command: unknown[]): Promise<unknown> {
+    if (!this.redis) {
+      return undefined;
+    }
+    const response = await this.fetchFn(this.redis.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${this.redis.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(command),
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
+    });
+    if (!response.ok) {
+      throw new Error(`Upstash Redis cache returned HTTP ${response.status}`);
+    }
+    const data = (await response.json()) as { result?: unknown; error?: string };
+    if (data.error) {
+      throw new Error(`Upstash Redis cache error: ${data.error}`);
+    }
+    return data.result;
+  }
+
+  async get<T>(key: string): Promise<T | undefined> {
+    const l1Hit = await this.l1.get<T>(key);
+    if (l1Hit !== undefined) {
+      return l1Hit;
+    }
+    if (!this.redis) {
+      return undefined;
+    }
+
+    try {
+      const result = await this.runRedisCommand(["GET", this.fullKey(key)]);
+      if (typeof result !== "string" || result.length === 0) {
+        return undefined;
+      }
+      const parsed = JSON.parse(result) as T;
+      await this.l1.set(key, parsed);
+      return parsed;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.warn(`[redis-cache] GET failed for ${key}: ${msg}`);
+      return undefined;
+    }
+  }
+
+  async getStale<T>(key: string): Promise<T | undefined> {
+    if (this.l1.getStale) {
+      return this.l1.getStale<T>(key);
+    }
+    return undefined;
+  }
+
+  async set<T>(key: string, value: T, ttlMs?: number): Promise<void> {
+    await this.l1.set(key, value, ttlMs);
+    if (!this.redis) {
+      return;
+    }
+    if (ttlMs !== undefined && ttlMs <= 0) {
+      return;
+    }
+    if (!this.shouldWriteL2(key, value)) {
+      return;
+    }
+
+    let serialized: string;
+    try {
+      serialized = JSON.stringify(value);
+    } catch {
+      return;
+    }
+    if (Buffer.byteLength(serialized, "utf8") > this.maxValueBytes) {
+      return;
+    }
+
+    const baseTtl = ttlMs ?? DEFAULT_SEARCH_L2_MIN_TTL_MS;
+    const l2Ttl = Math.max(1, Math.round(this.l2TtlResolver(key, baseTtl)));
+
+    try {
+      await this.runRedisCommand(["SET", this.fullKey(key), serialized, "PX", String(l2Ttl)]);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.warn(`[redis-cache] SET failed for ${key}: ${msg}`);
+    }
+  }
+
+  async delete(key: string): Promise<void> {
+    await this.l1.delete(key);
+    if (!this.redis) {
+      return;
+    }
+    try {
+      await this.runRedisCommand(["DEL", this.fullKey(key)]);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.warn(`[redis-cache] DEL failed for ${key}: ${msg}`);
+    }
+  }
+
+  async clear(): Promise<void> {
+    // Only clear L1; never flush shared Upstash Redis (auth tokens & alert cooldowns live there).
+    await this.l1.clear();
+  }
+}

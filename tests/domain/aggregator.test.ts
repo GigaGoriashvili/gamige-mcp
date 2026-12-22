@@ -3,6 +3,7 @@ import { NoopCacheStore } from "../../src/cache/cache-store.js";
 import { DazogeApiClient } from "../../src/client/dazoge-client.js";
 import { GamigeApiClient } from "../../src/client/gamige-client.js";
 import {
+  collapseNearDuplicates,
   expandDecimalQueryVariants,
   mergeStorePrices,
   PriceAggregatorService,
@@ -330,6 +331,26 @@ describe("scoreQueryRelevance", () => {
     expect(scoreQueryRelevance('რძე "ატენა" 3,2% 1000მლ', "რძე 3.2%")).toBe(3);
     expect(scoreQueryRelevance("იოგურტი 3,2 %", "3.2%")).toBe(3);
     expect(scoreDazogeRelevance('რძე "ატენა" 3,2% 1000მლ', "რძე 3.2%")).toBe(2);
+
+    // Letter/digit boundary transitions
+    expect(scoreQueryRelevance("ზეთი1ლ", "ზეთი")).toBe(3);
+    expect(scoreQueryRelevance("რძე2.5%", "რძე")).toBe(3);
+    expect(scoreQueryRelevance("ბრინჯი900გ", "ბრინჯი")).toBe(3);
+    expect(scoreQueryRelevance("რძე 13.2%", "3.2%")).toBe(0);
+
+    // Georgian -ა endings and syncopating stems
+    expect(scoreQueryRelevance("შვრიის ფანტელი 500გ", "შვრია")).toBe(1);
+    expect(scoreQueryRelevance("წიწიბურის ბურღული 1კგ", "წიწიბურა")).toBe(1);
+    expect(scoreQueryRelevance("მზესუმზირის ზეთი 1ლ", "მზესუმზირა")).toBe(1);
+    expect(scoreQueryRelevance("შაქრის ფხვნილი", "შაქარი")).toBe(1);
+    expect(scoreQueryRelevance("ქათმის ფილე", "ქათამი")).toBe(1);
+    expect(scoreQueryRelevance("წყლის ბოთლი", "წყალი")).toBe(1);
+    expect(scoreQueryRelevance("პომიდვრის პასტა", "პომიდორი")).toBe(1);
+    expect(scoreQueryRelevance("ნივრის ფხვნილი", "ნიორი")).toBe(1);
+
+    // Hyphen/space symmetry
+    expect(scoreQueryRelevance("კოკა კოლა 1ლ", "კოკა-კოლა")).toBe(3);
+    expect(scoreQueryRelevance("კოკა-კოლა 1ლ", "კოკა კოლა")).toBe(3);
   });
 });
 
@@ -868,7 +889,7 @@ describe("PriceAggregatorService", () => {
       sort: "unit_price_asc",
     });
 
-    expect(gamigeFetch).toHaveBeenCalledTimes(2);
+    expect(gamigeFetch).toHaveBeenCalledTimes(3); // 2 decimal price_asc variants + 1 popular fetch
     expect(dazogeFetch).toHaveBeenCalledTimes(2);
     expect(res.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok" });
     expect(res.warnings).toEqual([]);
@@ -935,8 +956,12 @@ describe("PriceAggregatorService", () => {
       limit: 5,
     });
 
-    expect(gamigeFetch).toHaveBeenCalledTimes(2);
-    expect(new URL(String(gamigeFetch.mock.calls[1]![0])).searchParams.get("page")).toBe("2");
+    expect(gamigeFetch).toHaveBeenCalledTimes(3); // price_asc p1 + popular p1 + price_asc p2
+    expect(
+      gamigeFetch.mock.calls.some(
+        (call) => new URL(String(call[0])).searchParams.get("page") === "2",
+      ),
+    ).toBe(true);
     expect(res.results.map((r) => r.id)).toEqual(["m1", "m2"]);
   });
 
@@ -1003,7 +1028,7 @@ describe("PriceAggregatorService", () => {
     });
   });
 
-  it("batches multi-page dazoge over-fetching on unit_price_asc and tolerates single-page failures", async () => {
+  it("batches multi-page dazoge over-fetching (pages 1..5) and supplements missing priority stores safely", async () => {
     const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
       jsonResp({
         results: [
@@ -1022,7 +1047,32 @@ describe("PriceAggregatorService", () => {
     );
 
     const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
-      const page = Number(new URL(String(input)).searchParams.get("page") ?? "1");
+      const url = new URL(String(input));
+      const store = url.searchParams.get("store");
+      if (store === "libre") {
+        return jsonResp({
+          q: "ბრინჯი",
+          page: 1,
+          hasMore: false,
+          items: [
+            {
+              name: "ბრინჯი გრძელმარცვლიანი 900 გ N1",
+              price: 230,
+              old_price: 0,
+              storeCount: 1,
+              store: { name: "ლიბრე" },
+              href: "/product/22080370/n1-rice",
+            },
+          ],
+        });
+      }
+      if (store === "jibe") {
+        return new Response("Server Error", { status: 500 });
+      }
+      if (store) {
+        return jsonResp({ q: "ბრინჯი", page: 1, hasMore: false, items: [] });
+      }
+      const page = Number(url.searchParams.get("page") ?? "1");
       if (page === 5) {
         return new Response("Server Error", { status: 500 });
       }
@@ -1042,26 +1092,10 @@ describe("PriceAggregatorService", () => {
           ],
         });
       }
-      if (page === 9) {
-        return jsonResp({
-          q: "ბრინჯი",
-          page,
-          hasMore: false,
-          items: [
-            {
-              name: "ბრინჯი გრძელმარცვლიანი 900 გ N1",
-              price: 230,
-              old_price: 0,
-              store: { name: "ლიბრე" },
-              href: "/product/22080370/n1-rice",
-            },
-          ],
-        });
-      }
       return jsonResp({
         q: "ბრინჯი",
         page,
-        hasMore: page < 9,
+        hasMore: true,
         items: [
           {
             name: `ბრინჯი ძვირიანი პ-${page} 1კგ`,
@@ -1082,7 +1116,13 @@ describe("PriceAggregatorService", () => {
       limit: 5,
     });
 
-    expect(dazogeFetch).toHaveBeenCalledTimes(10); // page 1 + batch1 (2-6) + batch2 (7-10)
+    // page 1 + pages 2..5 (4) + 6 missing priority stores (libre, jibe, zgapari, gvirila, nazilbe, alubali)
+    expect(dazogeFetch).toHaveBeenCalledTimes(11);
+    const calledStores = dazogeFetch.mock.calls
+      .map((call) => new URL(String(call[0])).searchParams.get("store"))
+      .filter((s): s is string => Boolean(s));
+    expect(calledStores).toContain("libre");
+    expect(calledStores).not.toContain("nikora"); // nikora already had >= 2 hits
     expect(res.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok" });
     expect(res.warnings).toEqual([]);
     // Top 3 cheapest per 100g: zoge (0.23), N1 (0.26), iveria (0.31)
@@ -1195,5 +1235,258 @@ describe("PriceAggregatorService", () => {
     expect(resFail.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok" });
     expect(resFail.warnings).toEqual([]);
     expect(resFail.results[0]?.id).toBe("g-oil");
+  });
+
+  it("merges hybrid gamige popular fetch into unit_price_asc so large packs are not missed", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const sort = url.searchParams.get("sort");
+      if (!sort || sort === "popular") {
+        return jsonResp({
+          results: [
+            {
+              id: "oil-5l",
+              name: "მზესუმზირის ზეთი ოჯახის 5ლ",
+              prices: { Carrefour: 24.95 }, // 4.99 GEL/1L
+              slug: "oil-5l",
+              storeType: "grocery",
+            },
+          ],
+          total: 50,
+          page: 1,
+          limit: 100,
+        });
+      }
+      return jsonResp({
+        results: [
+          {
+            id: "oil-500ml",
+            name: "მზესუმზირის ზეთი 0.5ლ",
+            prices: { SPAR: 3.5 }, // 7.00 GEL/1L
+            slug: "oil-500ml",
+            storeType: "grocery",
+          },
+        ],
+        total: 300,
+        page: 1,
+        limit: 200,
+      });
+    });
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "მზესუმზირის ზეთი", page: 1, hasMore: false, items: [] }),
+    );
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "მზესუმზირის ზეთი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+
+    expect(res.results.map((r) => r.id)).toEqual(["oil-5l", "oil-500ml"]);
+  });
+
+  it("over-fetches dazoge even for decimal query variants", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ results: [], total: 0, page: 1, limit: 200 }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const page = Number(url.searchParams.get("page") ?? "1");
+      const q = url.searchParams.get("q") ?? "";
+      return jsonResp({
+        q,
+        page,
+        hasMore: page < 3,
+        items: [
+          {
+            name: `რძე 3.2% ${q}-p${page} 1ლ`,
+            price: page === 3 ? 250 : 600,
+            volume: "1 ლ",
+            store: { name: "ლიბრე" },
+            href: `/product/libre_${q}_${page}/milk`,
+          },
+        ],
+      });
+    });
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "რძე 3.2%",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+
+    expect(dazogeFetch.mock.calls.length).toBeGreaterThan(2);
+    expect(res.results[0]?.cheapestStore?.price).toBe(2.5);
+  });
+
+  it("filters exclude terms before cheapestByStore, guards terms in q, and computes cheapestByStore from prices[] with null-unit fallback", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "cookie",
+            name: "შვრიის ორცხობილა 200გ",
+            prices: { Magniti: 1.2 },
+            slug: "cookie",
+            storeType: "grocery",
+          },
+          {
+            id: "oat-a",
+            name: "შვრიის ფანტელი 1კგ",
+            // exact 10.14 GEL/kg (displays 1.01 ₾/100გრ)
+            prices: { "2 Nabiji": 10.14, Carrefour: 10.5 },
+            slug: "oat-a",
+            storeType: "grocery",
+          },
+          {
+            id: "oat-b",
+            name: "შვრიის ფანტელი 500გ",
+            // exact 10.06 GEL/kg (also displays 1.01 ₾/100გრ) — must sort ahead of oat-a
+            prices: { SPAR: 5.03 },
+            slug: "oat-b",
+            storeType: "grocery",
+          },
+          {
+            id: "oat-nosize",
+            name: "შვრიის ფანტელი ეკო",
+            prices: { Goodwill: 4.9 },
+            slug: "oat-nosize",
+            storeType: "grocery",
+          },
+        ],
+        total: 4,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "შვრიის ფანტელი", page: 1, hasMore: false, items: [] }),
+    );
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "შვრიის ფანტელი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+      exclude: ["ორცხობილ", "შვრიის"], // 'შვრიის' must be protected because it is in q
+      limit: 2,
+    });
+
+    expect(res.excludedCount).toBe(1);
+    expect(res.results.map((r) => r.id)).toEqual(["oat-b", "oat-a"]); // exact unrounded sort
+    // cheapestByStore scans full pool (including Carrefour from prices[] and Goodwill with null unitPrice)
+    expect(res.cheapestByStore.map((e) => e.store)).toEqual([
+      "სპარი",
+      "ორი ნაბიჯი",
+      "კარფური",
+      "გუდვილი",
+    ]);
+    expect(res.cheapestByStore.find((e) => e.store === "მაგნიტი")).toBeUndefined();
+  });
+
+  it("collapses barcode-less near-duplicates while preserving distinct EAN barcodes", () => {
+    const base = {
+      category: "grocery",
+      storeType: "grocery",
+      url: "https://gamige.com/p/1",
+      urls: { gamige: "https://gamige.com/p/1" },
+      sources: ["gamige" as const],
+      image: null,
+      priceTrend: null,
+      highestPrice: { store: "ლიბრე", price: 5.5 },
+      storeSpread: null,
+      bestDiscount: null,
+    };
+
+    const collapsed = collapseNearDuplicates([
+      {
+        ...base,
+        id: "g1",
+        name: 'მზესუმზირის ზეთი "სლობოდა" 1ლ',
+        size: "1ლ",
+        barcode: null,
+        cheapestStore: { store: "ლიბრე", price: 5.5 },
+        unitPrice: { price: 5.5, unit: "1L", label: "5.50 ₾/1ლ" },
+        prices: [
+          {
+            store: "ლიბრე",
+            price: 5.5,
+            oldPrice: null,
+            discountAmount: null,
+            discountPercent: null,
+            deltaFromCheapest: 0,
+            unitPrice: { price: 5.5, unit: "1L", label: "5.50 ₾/1ლ" },
+            sources: ["gamige"],
+          },
+        ],
+      },
+      {
+        ...base,
+        id: "dazoge:libre_1",
+        name: "მზესუმზირის ზეთი სლობოდა 1ლ",
+        size: "1ლ",
+        barcode: null,
+        cheapestStore: { store: "ლიბრე", price: 5.5 },
+        unitPrice: { price: 5.5, unit: "1L", label: "5.50 ₾/1ლ" },
+        prices: [
+          {
+            store: "ლიბრე",
+            price: 5.5,
+            oldPrice: null,
+            discountAmount: null,
+            discountPercent: null,
+            deltaFromCheapest: 0,
+            unitPrice: { price: 5.5, unit: "1L", label: "5.50 ₾/1ლ" },
+            sources: ["dazoge"],
+          },
+        ],
+      },
+      {
+        ...base,
+        id: "ean-1",
+        name: "მზესუმზირის ზეთი სლობოდა 1ლ",
+        size: "1ლ",
+        barcode: "4600682000011",
+        cheapestStore: { store: "ლიბრე", price: 5.5 },
+        unitPrice: { price: 5.5, unit: "1L", label: "5.50 ₾/1ლ" },
+        prices: [
+          {
+            store: "ლიბრე",
+            price: 5.5,
+            oldPrice: null,
+            discountAmount: null,
+            discountPercent: null,
+            deltaFromCheapest: 0,
+            unitPrice: { price: 5.5, unit: "1L", label: "5.50 ₾/1ლ" },
+            sources: ["gamige"],
+          },
+        ],
+      },
+      {
+        ...base,
+        id: "ean-2",
+        name: "მზესუმზირის ზეთი სლობოდა 1ლ",
+        size: "1ლ",
+        barcode: "4600682000028",
+        cheapestStore: { store: "ლიბრე", price: 5.5 },
+        unitPrice: { price: 5.5, unit: "1L", label: "5.50 ₾/1ლ" },
+        prices: [
+          {
+            store: "ლიბრე",
+            price: 5.5,
+            oldPrice: null,
+            discountAmount: null,
+            discountPercent: null,
+            deltaFromCheapest: 0,
+            unitPrice: { price: 5.5, unit: "1L", label: "5.50 ₾/1ლ" },
+            sources: ["gamige"],
+          },
+        ],
+      },
+    ]);
+
+    expect(collapsed.map((item) => item.id)).toEqual(["ean-1", "ean-2"]);
   });
 });

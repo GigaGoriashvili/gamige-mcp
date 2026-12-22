@@ -22,6 +22,7 @@ import type {
 
 export interface DazogeCacheTtlConfig {
   search: number;
+  searchEmpty: number;
   product: number;
   notFound: number;
 }
@@ -42,6 +43,7 @@ const DEFAULT_TIMEOUT_MS = 8_000;
 
 const DEFAULT_CACHE_TTLS: DazogeCacheTtlConfig = {
   search: 180_000,
+  searchEmpty: 30_000,
   product: 300_000,
   notFound: 120_000,
 };
@@ -208,7 +210,7 @@ export class DazogeApiClient {
 
   private async withCache<T>(
     cacheKey: string,
-    ttlMs: number,
+    ttlMs: number | ((value: T) => number),
     fetcher: () => Promise<T>,
   ): Promise<T> {
     const cached = await this.cache.get<T>(cacheKey);
@@ -218,7 +220,8 @@ export class DazogeApiClient {
 
     try {
       const fresh = await fetcher();
-      await this.cache.set(cacheKey, fresh, ttlMs);
+      const effectiveTtl = typeof ttlMs === "function" ? ttlMs(fresh) : ttlMs;
+      await this.cache.set(cacheKey, fresh, effectiveTtl);
       return fresh;
     } catch (error) {
       if (isTransientUpstreamError(error) && this.cache.getStale) {
@@ -251,7 +254,13 @@ export class DazogeApiClient {
     }
 
     const cacheKey = `dazoge:search:${query.toString()}`;
-    return this.withCache(cacheKey, this.ttls.search, async () => {
+    return this.withCache(
+      cacheKey,
+      (data: DazogeSearchResponse) =>
+        Array.isArray(data.items) && data.items.length === 0
+          ? this.ttls.searchEmpty
+          : this.ttls.search,
+      async () => {
       try {
         const data = await this.fetchJson<DazogeSearchResponse>(
           "/api/search.json",

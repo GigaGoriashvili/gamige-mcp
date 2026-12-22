@@ -592,4 +592,105 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     expect((res.hints as string[]).some((h) => h.includes("dazoge.info"))).toBe(true);
     expect(res.warnings).toBeUndefined();
   });
+
+  it("returns minified compact payload with cheapestByStore, exclude, alt_queries, and limit default 60/max 100", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const q = url.searchParams.get("q") ?? "";
+      if (q === "შვრიის ფანტელი") {
+        return jsonResp({
+          results: [
+            {
+              id: "cookie-1",
+              name: "შვრიის ორცხობილა 200გ",
+              prices: { Carrefour: 1.99 },
+              image: "https://example.com/cookie.jpg",
+              slug: "cookie-1",
+              storeType: "grocery",
+            },
+            {
+              id: "oat-1",
+              name: "შვრიის ფანტელი 500გ",
+              prices: { "2 Nabiji": 2.9, SPAR: 3.1 },
+              image: "https://example.com/oat.jpg",
+              slug: "oat-1",
+              storeType: "grocery",
+            },
+          ],
+          total: 2,
+          page: 1,
+          limit: 200,
+        });
+      }
+      if (q === "ჰერკულესი") {
+        return jsonResp({
+          results: [
+            {
+              id: "herk-1",
+              name: "ჰერკულესი ბრუგენი 1კგ",
+              prices: { Magniti: 4.5 },
+              slug: "herk-1",
+              storeType: "grocery",
+            },
+          ],
+          total: 1,
+          page: 1,
+          limit: 200,
+        });
+      }
+      return jsonResp({ results: [], total: 0, page: 1, limit: 200 });
+    });
+
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        q: "შვრიის ფანტელი",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "შვრიის ფანტელი ლიბრე 400გ",
+            price: 199,
+            storeCount: 4,
+            store: { name: "ლიბრე" },
+            href: "/product/libre_123/oats",
+            image_url: "https://example.com/libre-oat.jpg",
+          },
+        ],
+      }),
+    );
+
+    const { mcpClient } = await setup(gamigeFetch, dazogeFetch);
+    const { tools } = await mcpClient.listTools();
+    const searchTool = tools.find((t) => t.name === "search_products");
+    const limitSchema = (searchTool?.inputSchema?.properties as Record<string, Record<string, unknown>>)?.limit;
+    expect(limitSchema?.default).toBe(60);
+    expect(limitSchema?.maximum).toBe(100);
+
+    const rawRes = await mcpClient.callTool({
+      name: "search_products",
+      arguments: {
+        q: "შვრიის ფანტელი",
+        alt_queries: ["ჰერკულესი"],
+        exclude: ["ორცხობილ"],
+        store_type: "grocery",
+        sort: "unit_price_asc",
+      },
+    });
+    const rawText = ((rawRes.content as Array<{ type: string; text?: string }>)[0]?.text) ?? "";
+    expect(rawText).not.toContain("\n"); // minified JSON
+
+    const data = JSON.parse(rawText) as Record<string, unknown>;
+    expect(data.excludedCount).toBe(1);
+    const results = data.results as Array<Record<string, unknown>>;
+    expect(results.map((r) => r.id)).toEqual(["herk-1", "dazoge:libre_123", "oat-1"]);
+    expect(results[1]?.storeCount).toBe(4);
+    expect(results[1]?.image).toBeUndefined();
+    expect(results[1]?.unitPrice).toBe("0.50 ₾/100გრ");
+    expect((data.cheapestByStore as Array<Record<string, unknown>>).map((c) => c.store)).toEqual([
+      "მაგნიტი",
+      "ლიბრე",
+      "ორი ნაბიჯი",
+      "სპარი",
+    ]);
+  });
 });

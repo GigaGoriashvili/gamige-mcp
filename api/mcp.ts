@@ -1,5 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { InMemoryCacheStore } from "../src/cache/memory-cache.js";
+import { TieredRedisCacheStore } from "../src/cache/redis-cache.js";
 import { DazogeApiClient } from "../src/client/dazoge-client.js";
 import { GamigeApiClient } from "../src/client/gamige-client.js";
 import { loadConfig } from "../src/config.js";
@@ -21,11 +22,18 @@ const alertService = new AlertService({
   redis: redisConfig,
 });
 
-// Lightweight in-memory TTL cache reused across warm serverless invocations.
-const cache = new InMemoryCacheStore({
+// Lightweight in-memory L1 TTL cache reused across warm serverless invocations,
+// optionally backed by Upstash Redis L2 when configured.
+const l1Cache = new InMemoryCacheStore({
   defaultTtlMs: config.cacheDefaultTtlMs,
   maxEntries: config.cacheMaxEntries,
 });
+const cache = redisConfig
+  ? new TieredRedisCacheStore({
+      l1: l1Cache,
+      redis: { url: redisConfig.url, token: redisConfig.token },
+    })
+  : l1Cache;
 
 const client = new GamigeApiClient({
   baseUrl: config.gamigeBaseUrl,

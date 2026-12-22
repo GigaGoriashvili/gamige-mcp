@@ -26,6 +26,7 @@ import {
 } from "./formatters.js";
 import {
   canonicalizeStoreName,
+  findStoreByDazogeSlug,
   findStoreDefinition,
   isDazogeSectorSupported,
   isGamigeSectorSupported,
@@ -33,12 +34,14 @@ import {
   type DataSource,
 } from "./store-registry.js";
 import {
+  computeExactComparableUnitPrice,
   computeUnitPrice,
   parseProductQuantity,
   type ParsedQuantity,
 } from "./unit-price.js";
 import type {
   BestDiscount,
+  CheapestByStoreEntry,
   CompareStoreDetail,
   FormattedCompareResult,
   FormattedProduct,
@@ -79,6 +82,8 @@ export interface AggregatedSearchParams {
   store?: string;
   sort?: AggregatedSearchSort;
   allStores?: boolean;
+  exclude?: string[];
+  altQueries?: string[];
   limit?: number;
   page?: number;
   lang?: GamigeLang;
@@ -94,12 +99,16 @@ export interface AggregatedSearchResult {
     sort: AggregatedSearchSort;
     allStores: boolean;
     lang: GamigeLang;
+    exclude?: string[];
+    altQueries?: string[];
   };
   currency: "GEL";
   sources: DataSource[];
   sourceStatus: SourceStatusMap;
   warnings: string[];
   hints: string[];
+  excludedCount: number;
+  cheapestByStore: CheapestByStoreEntry[];
   pagination: {
     page: number;
     limit: number;
@@ -449,15 +458,55 @@ export function mergeStorePrices(
 }
 
 const GAMIGE_OVERFETCH_LIMIT = 200;
-const DAZOGE_OVERFETCH_BATCH1_PAGES = [2, 3, 4, 5, 6] as const;
-const DAZOGE_OVERFETCH_BATCH2_PAGES = [7, 8, 9, 10] as const;
+const GAMIGE_POPULAR_OVERFETCH_LIMIT = 100;
+const DAZOGE_OVERFETCH_BATCH1_PAGES = [2, 3, 4, 5] as const;
+const DAZOGE_FALLBACK_EXTRA_PAGES = [6, 7, 8] as const;
 const DAZOGE_OVERFETCH_MAX_ITEMS = 240;
+const DAZOGE_PRIORITY_GROCERY_SLUGS = [
+  "libre",
+  "jibe",
+  "nikora",
+  "zgapari",
+  "gvirila",
+  "nazilbe",
+  "alubali",
+  "fresco",
+] as const;
+const DAZOGE_MAX_SUPPLEMENT_STORES = 6;
+const DAZOGE_MAX_SUPPLEMENT_STORES_MULTI_QUERY = 4;
+const DAZOGE_SUPPLEMENT_CONCURRENCY = 3;
+const MAX_ALT_QUERIES = 2;
+const MAX_EXCLUDE_TERMS = 15;
+
+const GEORGIAN_SYNCOPATING_STEMS: Readonly<Record<string, string>> = {
+  შაქარი: "შაქრ",
+  ქათამი: "ქათმ",
+  წყალი: "წყლ",
+  პომიდორი: "პომიდვრ",
+  ნიორი: "ნივრ",
+  მარცვალი: "მარცვლ",
+  მაწონი: "მაწვნ",
+  ფქვილი: "ფქვილ",
+  სანელებელი: "სანელებლ",
+  საფუარი: "საფუარ",
+  კაკალი: "კაკლ",
+  ნიგოზი: "ნიგვზ",
+  ქინძი: "ქინძ",
+  მსხალი: "მსხლ",
+};
 
 function normalizeSearchText(text: string): string {
   return text
     .toLowerCase()
     .replace(/(\d),(\d)/g, "$1.$2")
     .replace(/(\d)\s+%/g, "$1%");
+}
+
+function tokenizeQuery(query: string): string[] {
+  return normalizeSearchText(query)
+    .trim()
+    .split(/[\s\-–—]+/)
+    .filter((token) => token.length >= 2);
 }
 
 /**
@@ -484,33 +533,72 @@ export function expandDecimalQueryVariants(query: string): string[] {
   return variants;
 }
 
-function isWordChar(ch: string): boolean {
-  return /[a-zA-Z0-9ა-ჰ]/.test(ch);
+function isLetterChar(ch: string): boolean {
+  return /[a-zA-Zა-ჰ]/.test(ch);
 }
 
-function hasWordBoundaryBefore(text: string, index: number): boolean {
-  return index <= 0 || !isWordChar(text[index - 1]!);
+function isDigitOrDotChar(ch: string): boolean {
+  return /[0-9.]/.test(ch);
 }
 
-function hasWordBoundaryAfter(text: string, endIndex: number): boolean {
-  return endIndex >= text.length || !isWordChar(text[endIndex]!);
-}
-
-function georgianStem(token: string): string {
-  if (/^[ა-ჰ]+$/.test(token) && token.length >= 3 && /[იე]$/.test(token)) {
-    return token.slice(0, -1);
+function hasBoundaryBefore(haystack: string, index: number, needle: string): boolean {
+  if (index <= 0) return true;
+  const prev = haystack[index - 1]!;
+  const first = needle[0]!;
+  if (isLetterChar(first)) {
+    return !isLetterChar(prev);
   }
-  return token;
+  if (/[0-9]/.test(first)) {
+    return !isDigitOrDotChar(prev);
+  }
+  return !isLetterChar(prev) && !isDigitOrDotChar(prev);
+}
+
+function hasBoundaryAfter(haystack: string, endIndex: number, needle: string): boolean {
+  if (endIndex >= haystack.length) return true;
+  const next = haystack[endIndex]!;
+  const last = needle[needle.length - 1]!;
+  if (isLetterChar(last)) {
+    return !isLetterChar(next);
+  }
+  if (/[0-9]/.test(last)) {
+    return !isDigitOrDotChar(next);
+  }
+  return !isLetterChar(next) && !isDigitOrDotChar(next);
+}
+
+function georgianStems(token: string): string[] {
+  if (!/^[ა-ჰ]+$/.test(token)) {
+    return [];
+  }
+  const stems: string[] = [];
+  const syncopated = GEORGIAN_SYNCOPATING_STEMS[token];
+  if (syncopated && syncopated !== token && syncopated.length >= 2) {
+    stems.push(syncopated);
+  }
+  if (token.length >= 3 && /[იე]$/.test(token)) {
+    const trimmed = token.slice(0, -1);
+    if (trimmed.length >= 2 && !stems.includes(trimmed)) {
+      stems.push(trimmed);
+    }
+  } else if (token.length >= 4 && token.endsWith("ა")) {
+    const trimmed = token.slice(0, -1);
+    if (trimmed.length >= 2 && !stems.includes(trimmed)) {
+      stems.push(trimmed);
+    }
+  }
+  return stems;
 }
 
 function matchesAtWordStart(haystack: string, needle: string, exactEnd: boolean): boolean {
+  if (!needle) return false;
   let searchFrom = 0;
   while (searchFrom < haystack.length) {
     const idx = haystack.indexOf(needle, searchFrom);
     if (idx === -1) break;
     if (
-      hasWordBoundaryBefore(haystack, idx) &&
-      (!exactEnd || hasWordBoundaryAfter(haystack, idx + needle.length))
+      hasBoundaryBefore(haystack, idx, needle) &&
+      (!exactEnd || hasBoundaryAfter(haystack, idx + needle.length, needle))
     ) {
       return true;
     }
@@ -521,16 +609,13 @@ function matchesAtWordStart(haystack: string, needle: string, exactEnd: boolean)
 
 /**
  * Scores how well a product name matches a search query at word boundaries.
- * - 3: all query tokens (>= 2 chars) appear as exact whole words
+ * - 3: all query tokens (>= 2 chars) appear as exact whole words (letter/digit transitions count as boundaries)
  * - 2: all query tokens appear at word starts (exact prefix)
- * - 1: partial/stem match at word starts (e.g. 'რძე' matching 'რძის'/'რძიანი')
+ * - 1: partial/stem match at word starts (e.g. 'რძე' -> 'რძის', 'შვრია' -> 'შვრიის', 'შაქარი' -> 'შაქრის')
  * - 0: mid-word substring noise only (e.g. 'რძე' matching 'ბერძნული', 'მგრძნობიარე', 'პატარძეული', 'გრძელი')
  */
 export function scoreQueryRelevance(name: string, query: string): 0 | 1 | 2 | 3 {
-  const tokens = normalizeSearchText(query)
-    .trim()
-    .split(/\s+/)
-    .filter((token) => token.length >= 2);
+  const tokens = tokenizeQuery(query);
 
   if (tokens.length === 0) {
     return 2;
@@ -544,9 +629,11 @@ export function scoreQueryRelevance(name: string, query: string): 0 | 1 | 2 | 3 
     if (matchesAtWordStart(haystack, token, false)) {
       return 2;
     }
-    const stem = georgianStem(token);
-    if (stem !== token && stem.length >= 2 && matchesAtWordStart(haystack, stem, false)) {
-      return 1;
+    const stems = georgianStems(token);
+    for (const stem of stems) {
+      if (matchesAtWordStart(haystack, stem, false)) {
+        return 1;
+      }
     }
     return 0;
   });
@@ -566,6 +653,21 @@ export function scoreQueryRelevance(name: string, query: string): 0 | 1 | 2 | 3 
   return 0;
 }
 
+function scoreAgainstQueries(name: string, queries: readonly string[]): 0 | 1 | 2 | 3 {
+  if (queries.length === 0) {
+    return 2;
+  }
+  let best: 0 | 1 | 2 | 3 = 0;
+  for (const query of queries) {
+    const score = scoreQueryRelevance(name, query);
+    if (score > best) {
+      best = score;
+      if (best === 3) return 3;
+    }
+  }
+  return best;
+}
+
 /**
  * Scores how well a dazoge.info product name matches a search query at word-start boundaries.
  * - 2: all query tokens (>= 2 chars) appear at word starts
@@ -573,10 +675,7 @@ export function scoreQueryRelevance(name: string, query: string): 0 | 1 | 2 | 3 
  * - 0: mid-word substring noise only (e.g. 'რძე' matching 'პატარძეული' or 'გრძელი')
  */
 export function scoreDazogeRelevance(name: string, query: string): 0 | 1 | 2 {
-  const tokens = normalizeSearchText(query)
-    .trim()
-    .split(/\s+/)
-    .filter((token) => token.length >= 2);
+  const tokens = tokenizeQuery(query);
 
   if (tokens.length === 0) {
     return 1;
@@ -598,6 +697,182 @@ export function scoreDazogeRelevance(name: string, query: string): 0 | 1 | 2 {
     return 1;
   }
   return 0;
+}
+
+function sanitizeExcludeTerms(
+  rawExclude: readonly string[] | undefined,
+  activeQueries: readonly string[],
+): string[] {
+  if (!rawExclude || rawExclude.length === 0) {
+    return [];
+  }
+  const protectedTokens = new Set<string>();
+  const protectedStems = new Set<string>();
+  for (const query of activeQueries) {
+    for (const token of tokenizeQuery(query)) {
+      protectedTokens.add(token);
+      for (const stem of georgianStems(token)) {
+        protectedStems.add(stem);
+      }
+    }
+  }
+
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawExclude) {
+    const term = normalizeSearchText(raw).trim();
+    if (term.length < 2 || seen.has(term)) continue;
+
+    // Guard: never exclude a term that matches or is contained in any active query token.
+    let conflictsWithQuery = false;
+    for (const token of protectedTokens) {
+      if (token === term || token.includes(term) || term.includes(token)) {
+        conflictsWithQuery = true;
+        break;
+      }
+    }
+    if (!conflictsWithQuery) {
+      for (const stem of protectedStems) {
+        if (stem === term || stem.includes(term) || term.includes(stem)) {
+          conflictsWithQuery = true;
+          break;
+        }
+      }
+    }
+    if (conflictsWithQuery) continue;
+
+    seen.add(term);
+    cleaned.push(term);
+    if (cleaned.length >= MAX_EXCLUDE_TERMS) break;
+  }
+  return cleaned;
+}
+
+function matchesExcludeTerms(name: string, excludeTerms: readonly string[]): boolean {
+  if (excludeTerms.length === 0) return false;
+  const haystack = normalizeSearchText(name);
+  for (const term of excludeTerms) {
+    if (matchesAtWordStart(haystack, term, false)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractNameTokens(name: string): Set<string> {
+  const normalized = normalizeSearchText(name)
+    .replace(/["'“”„”()[\]{}/\\,;:!?*×+]/g, " ")
+    .replace(/[-–—]+/g, " ");
+  const tokens = new Set<string>();
+  for (const raw of normalized.split(/\s+/)) {
+    const tok = raw.trim();
+    if (tok.length >= 2) {
+      tokens.add(tok);
+    }
+  }
+  return tokens;
+}
+
+function areNearDuplicateNames(nameA: string, nameB: string): boolean {
+  const tokensA = extractNameTokens(nameA);
+  const tokensB = extractNameTokens(nameB);
+  if (tokensA.size === 0 || tokensB.size === 0) {
+    return false;
+  }
+  let shared = 0;
+  for (const tok of tokensA) {
+    if (tokensB.has(tok)) shared += 1;
+  }
+  if (shared === 0) return false;
+  const union = tokensA.size + tokensB.size - shared;
+  if (union > 0 && shared / union >= 0.75) {
+    return true;
+  }
+  const smallerSize = Math.min(tokensA.size, tokensB.size);
+  return shared >= 2 && shared === smallerSize;
+}
+
+function sameStoreSets(a: FormattedProduct, b: FormattedProduct): boolean {
+  const setA = new Set(a.prices.map((p) => p.store));
+  const setB = new Set(b.prices.map((p) => p.store));
+  if (setA.size !== setB.size) return false;
+  for (const store of setA) {
+    if (!setB.has(store)) return false;
+  }
+  return true;
+}
+
+function hasCompatibleSizeForDedup(a: FormattedProduct, b: FormattedProduct): boolean {
+  if (a.unitPrice && b.unitPrice) {
+    return (
+      a.unitPrice.unit === b.unitPrice.unit &&
+      Math.abs(a.unitPrice.price - b.unitPrice.price) <= 0.05
+    );
+  }
+  if (!a.unitPrice && !b.unitPrice) {
+    const sizeA = a.size ? normalizeSearchText(a.size).replace(/\s+/g, "") : "";
+    const sizeB = b.size ? normalizeSearchText(b.size).replace(/\s+/g, "") : "";
+    return sizeA === sizeB;
+  }
+  return false;
+}
+
+function areNearDuplicates(a: FormattedProduct, b: FormattedProduct): boolean {
+  // Never collapse items with two distinct valid standard barcodes.
+  const barA = a.barcode && isStandardBarcode(a.barcode) ? a.barcode : null;
+  const barB = b.barcode && isStandardBarcode(b.barcode) ? b.barcode : null;
+  if (barA && barB && barA !== barB) {
+    return false;
+  }
+  if (!a.cheapestStore || !b.cheapestStore) {
+    return false;
+  }
+  const sameCheapest = a.cheapestStore.store === b.cheapestStore.store;
+  const atLeastOneSingleStore = a.prices.length === 1 || b.prices.length === 1;
+  if (!((sameCheapest && atLeastOneSingleStore) || sameStoreSets(a, b))) {
+    return false;
+  }
+  if (Math.abs(a.cheapestStore.price - b.cheapestStore.price) > 0.05) {
+    return false;
+  }
+  if (!hasCompatibleSizeForDedup(a, b)) {
+    return false;
+  }
+  return areNearDuplicateNames(a.name, b.name);
+}
+
+/**
+ * Conservatively collapses barcode-less near-duplicates in an already-sorted list,
+ * keeping the better-ranked / richer entry. Never collapses distinct EAN barcodes.
+ */
+export function collapseNearDuplicates(items: FormattedProduct[]): FormattedProduct[] {
+  const kept: FormattedProduct[] = [];
+  for (const candidate of items) {
+    const existingIdx = kept.findIndex((existing) => areNearDuplicates(existing, candidate));
+    if (existingIdx === -1) {
+      kept.push(candidate);
+      continue;
+    }
+    const existing = kept[existingIdx]!;
+    // Prefer richer multi-source / barcode / higher-store-count record when the candidate is strictly richer.
+    const existingScore =
+      (existing.sources.length > 1 ? 4 : 0) +
+      (existing.barcode ? 2 : 0) +
+      (existing.prices.length > candidate.prices.length ? 1 : 0);
+    const candidateScore =
+      (candidate.sources.length > 1 ? 4 : 0) +
+      (candidate.barcode ? 2 : 0) +
+      (candidate.prices.length > existing.prices.length ? 1 : 0);
+    if (
+      candidateScore > existingScore &&
+      Math.abs(
+        (candidate.cheapestStore?.price ?? 0) - (existing.cheapestStore?.price ?? 0),
+      ) <= 0.005
+    ) {
+      kept[existingIdx] = candidate;
+    }
+  }
+  return kept;
 }
 
 type UnitFamily = "measure" | "count";
@@ -734,6 +1009,123 @@ function isNotFoundError(error: unknown): boolean {
   return error instanceof UpstreamApiError && error.status === 404;
 }
 
+function computeCheapestByStore(params: {
+  items: readonly FormattedProduct[];
+  sort: AggregatedSearchSort;
+  applyRelevanceTiering: boolean;
+  dominantFamily: UnitFamily | null;
+  scoreMap: ReadonlyMap<FormattedProduct, 0 | 1 | 2 | 3>;
+  quantityMap: ReadonlyMap<FormattedProduct, ParsedQuantity | null>;
+}): CheapestByStoreEntry[] {
+  const { items, sort, applyRelevanceTiering, dominantFamily, scoreMap, quantityMap } =
+    params;
+
+  interface Candidate {
+    entry: CheapestByStoreEntry;
+    relevanceBucket: 0 | 1 | 2;
+    familyRank: 0 | 1 | 2;
+    compareValue: number;
+  }
+
+  const bestByStore = new Map<string, Candidate>();
+
+  for (const item of items) {
+    const score = scoreMap.get(item) ?? 0;
+    const relevanceBucket: 0 | 1 | 2 = !applyRelevanceTiering
+      ? 2
+      : score >= 2
+        ? 2
+        : score >= 1
+          ? 1
+          : 0;
+    const quantity = quantityMap.get(item) ?? null;
+
+    for (const offer of item.prices) {
+      if (!Number.isFinite(offer.price)) continue;
+      const store = offer.store;
+      let familyRank: 0 | 1 | 2 = 2;
+      let compareValue = offer.price;
+
+      if (sort === "unit_price_asc") {
+        const exact = computeExactComparableUnitPrice(offer.price, quantity);
+        if (exact !== null && offer.unitPrice) {
+          const family: UnitFamily =
+            offer.unitPrice.unit === "1L" || offer.unitPrice.unit === "100g"
+              ? "measure"
+              : "count";
+          familyRank = !dominantFamily || family === dominantFamily ? 0 : 1;
+          compareValue = exact;
+        } else {
+          familyRank = 2;
+          compareValue = offer.price;
+        }
+      }
+
+      const candidateEntry: CheapestByStoreEntry = {
+        store,
+        id: item.id,
+        name: item.name,
+        price: offer.price,
+      };
+      if (item.size) {
+        candidateEntry.size = item.size;
+      }
+      if (offer.oldPrice !== null) {
+        candidateEntry.oldPrice = offer.oldPrice;
+      }
+      if (offer.unitPrice) {
+        candidateEntry.unitPrice = offer.unitPrice.label;
+      }
+
+      const existing = bestByStore.get(store);
+      if (!existing) {
+        bestByStore.set(store, {
+          entry: candidateEntry,
+          relevanceBucket,
+          familyRank,
+          compareValue,
+        });
+        continue;
+      }
+
+      let isBetter = false;
+      if (relevanceBucket !== existing.relevanceBucket) {
+        isBetter = relevanceBucket > existing.relevanceBucket;
+      } else if (sort === "unit_price_asc") {
+        if (familyRank !== existing.familyRank) {
+          isBetter = familyRank < existing.familyRank;
+        } else if (compareValue !== existing.compareValue) {
+          isBetter = compareValue < existing.compareValue;
+        } else {
+          isBetter = offer.price < existing.entry.price;
+        }
+      } else {
+        isBetter = offer.price < existing.entry.price;
+      }
+
+      if (isBetter) {
+        bestByStore.set(store, {
+          entry: candidateEntry,
+          relevanceBucket,
+          familyRank,
+          compareValue,
+        });
+      }
+    }
+  }
+
+  return [...bestByStore.values()]
+    .sort((a, b) => {
+      if (sort === "unit_price_asc") {
+        if (a.familyRank !== b.familyRank) return a.familyRank - b.familyRank;
+        if (a.compareValue !== b.compareValue) return a.compareValue - b.compareValue;
+      }
+      if (a.entry.price !== b.entry.price) return a.entry.price - b.entry.price;
+      return a.entry.store.localeCompare(b.entry.store, "ka");
+    })
+    .map((candidate) => candidate.entry);
+}
+
 export class PriceAggregatorService {
   readonly gamigeBaseUrl: string;
   readonly dazogeBaseUrl: string;
@@ -796,6 +1188,12 @@ export class PriceAggregatorService {
       storeSpread: null,
       bestDiscount: merged.bestDiscount,
       prices: merged.priceEntries,
+      storeCount:
+        typeof item.storeCount === "number" &&
+        Number.isFinite(item.storeCount) &&
+        item.storeCount > 0
+          ? item.storeCount
+          : null,
     };
   }
 
@@ -951,13 +1349,41 @@ export class PriceAggregatorService {
   async searchProducts(params: AggregatedSearchParams): Promise<AggregatedSearchResult> {
     const lang: GamigeLang = params.lang ?? "ka";
     const sort: AggregatedSearchSort = params.sort ?? "popular";
-    const limit = params.limit ?? 30;
+    const limit = params.limit ?? 60;
     const page = params.page ?? 1;
     const trimmedQuery = params.q?.trim() || undefined;
     const storeType = params.storeType?.trim() || undefined;
     const category = params.category?.trim() || undefined;
     const storeRaw = params.store?.trim() || undefined;
     const allStores = params.allStores === true;
+
+    const cleanAltQueries: string[] = [];
+    if (trimmedQuery && Array.isArray(params.altQueries)) {
+      const seenQueries = new Set<string>([normalizeSearchText(trimmedQuery)]);
+      for (const rawAlt of params.altQueries) {
+        const trimmedAlt = rawAlt.trim();
+        if (!trimmedAlt) continue;
+        const normalizedAlt = normalizeSearchText(trimmedAlt);
+        if (seenQueries.has(normalizedAlt)) continue;
+        seenQueries.add(normalizedAlt);
+        cleanAltQueries.push(trimmedAlt);
+        if (cleanAltQueries.length >= MAX_ALT_QUERIES) break;
+      }
+    }
+
+    const baseQueries = trimmedQuery ? [trimmedQuery, ...cleanAltQueries] : [];
+    const excludeTerms = sanitizeExcludeTerms(params.exclude, baseQueries);
+
+    const queryVariants: string[] = [];
+    const seenVariants = new Set<string>();
+    for (const baseQuery of baseQueries) {
+      for (const variant of expandDecimalQueryVariants(baseQuery)) {
+        if (!seenVariants.has(variant)) {
+          seenVariants.add(variant);
+          queryVariants.push(variant);
+        }
+      }
+    }
 
     const resolvedStore = storeRaw ? resolveStoreQuery(storeRaw) : null;
 
@@ -983,8 +1409,12 @@ export class PriceAggregatorService {
       page * limit <= GAMIGE_OVERFETCH_LIMIT;
     const shouldOverfetchDazoge =
       shouldQueryDazoge && sort !== "popular" && page * limit <= DAZOGE_OVERFETCH_MAX_ITEMS;
+    const shouldFetchGamigePopular =
+      shouldQueryGamige &&
+      sort === "unit_price_asc" &&
+      shouldOverfetchGamige &&
+      Boolean(trimmedQuery);
 
-    const queryVariants = trimmedQuery ? expandDecimalQueryVariants(trimmedQuery) : [];
     const gamigeFetchLimit = shouldOverfetchGamige
       ? Math.max(limit, GAMIGE_OVERFETCH_LIMIT)
       : limit;
@@ -998,7 +1428,7 @@ export class PriceAggregatorService {
     const warnings: string[] = [];
     const hints: string[] = [];
 
-    const gamigeTasks = shouldQueryGamige
+    const gamigePrimaryTasks = shouldQueryGamige
       ? (queryVariants.length > 0 ? queryVariants : [undefined]).map((variant) =>
           this.gamigeClient.search({
             q: variant,
@@ -1014,16 +1444,35 @@ export class PriceAggregatorService {
         )
       : [];
 
-    const dazogeTasks =
+    const gamigePopularTasks = shouldFetchGamigePopular
+      ? baseQueries.map((baseQuery) =>
+          this.gamigeClient.search({
+            q: baseQuery,
+            storeType,
+            category,
+            store: resolvedStore?.gamigeStore ?? undefined,
+            sort: "popular",
+            allStores: allStores ? true : undefined,
+            limit: GAMIGE_POPULAR_OVERFETCH_LIMIT,
+            page: 1,
+            lang,
+          }),
+        )
+      : [];
+
+    const gamigeTasks = [...gamigePrimaryTasks, ...gamigePopularTasks];
+
+    const dazogeVariantList =
       shouldQueryDazoge && this.dazogeClient && queryVariants.length > 0
-        ? queryVariants.map((variant) =>
-            this.dazogeClient!.search({
-              q: variant,
-              page: dazogeFetchPage,
-              store: resolvedStore?.dazogeSlug ?? undefined,
-            }),
-          )
+        ? queryVariants
         : [];
+    const dazogeTasks = dazogeVariantList.map((variant) =>
+      this.dazogeClient!.search({
+        q: variant,
+        page: dazogeFetchPage,
+        store: resolvedStore?.dazogeSlug ?? undefined,
+      }),
+    );
 
     const [gamigeSettledList, dazogeSettledList] = await Promise.all([
       Promise.allSettled(gamigeTasks),
@@ -1080,12 +1529,15 @@ export class PriceAggregatorService {
     let dazogeItems: DazogeSearchItem[] = [];
     const seenDazogeKeys = new Set<string>();
     let dazogeHasMore = false;
+    const dazogeVariantsWithMore: string[] = [];
 
     if (shouldQueryDazoge) {
       let dazogeSucceeded = 0;
       let dazogeFirstError: unknown = null;
 
-      for (const settled of dazogeSettledList) {
+      for (let i = 0; i < dazogeSettledList.length; i += 1) {
+        const settled = dazogeSettledList[i]!;
+        const variant = dazogeVariantList[i];
         if (settled.status === "fulfilled" && settled.value) {
           dazogeSucceeded += 1;
           for (const item of settled.value.items ?? []) {
@@ -1097,6 +1549,9 @@ export class PriceAggregatorService {
           }
           if (settled.value.hasMore) {
             dazogeHasMore = true;
+            if (variant) {
+              dazogeVariantsWithMore.push(variant);
+            }
           }
         } else if (settled.status === "rejected") {
           dazogeFirstError = dazogeFirstError ?? settled.reason;
@@ -1121,80 +1576,167 @@ export class PriceAggregatorService {
       throw firstError ?? new Error("All upstream product search sources failed");
     }
 
-    // Batched multi-page over-fetch for dazoge.info (API has no sort or limit parameter).
+    // Check cross-script query once so store-gap counts match relevance filtering.
+    const queryHasGeorgian = baseQueries.some((q) => /[ა-ჰ]/.test(q));
+    let applyGamigeRelevance = Boolean(trimmedQuery);
+    if (trimmedQuery && !queryHasGeorgian && gamigeItems.length > 0) {
+      const matchCount = gamigeItems.filter(
+        (item) => scoreAgainstQueries(item.name, baseQueries) >= 1,
+      ).length;
+      if (matchCount / gamigeItems.length < 0.3) {
+        // Cross-script query (e.g. English 'milk' translated to Georgian results by gamige.com).
+        applyGamigeRelevance = false;
+      }
+    }
+
+    // Adaptive multi-page & missing-store over-fetch for dazoge.info (API has no sort or limit parameter).
     if (
       shouldOverfetchDazoge &&
       this.dazogeClient &&
       sourceStatus.dazoge === "ok" &&
       dazogeHasMore &&
-      queryVariants.length === 1
+      dazogeVariantsWithMore.length > 0
     ) {
-      const dazogeQuery = queryVariants[0]!;
-      const fetchDazogeBatch = async (
-        pages: readonly number[],
-      ): Promise<{ hasMore: boolean; lastHadItems: boolean }> => {
-        const settledBatch = await Promise.allSettled(
-          pages.map((p) =>
-            this.dazogeClient!.search({
-              q: dazogeQuery,
-              page: p,
-              store: resolvedStore?.dazogeSlug ?? undefined,
-            }),
-          ),
-        );
-        let lastFulfilledHasMore = false;
-        let lastFulfilledHadItems = false;
-        for (const settled of settledBatch) {
-          if (settled.status === "fulfilled" && settled.value) {
-            const items = settled.value.items ?? [];
-            for (const item of items) {
-              const key = extractDazogeProductId(item.href) ?? item.href;
-              if (!seenDazogeKeys.has(key)) {
-                seenDazogeKeys.add(key);
-                dazogeItems.push(item);
-              }
-            }
-            lastFulfilledHasMore = Boolean(settled.value.hasMore);
-            lastFulfilledHadItems = items.length > 0;
+      const addDazogeItems = (items: DazogeSearchItem[]): void => {
+        for (const item of items) {
+          const key = extractDazogeProductId(item.href) ?? item.href;
+          if (!seenDazogeKeys.has(key)) {
+            seenDazogeKeys.add(key);
+            dazogeItems.push(item);
           }
         }
-        return { hasMore: lastFulfilledHasMore, lastHadItems: lastFulfilledHadItems };
       };
 
-      const batch1 = await fetchDazogeBatch(DAZOGE_OVERFETCH_BATCH1_PAGES);
-      dazogeHasMore = batch1.hasMore && batch1.lastHadItems;
+      const fetchDazogeRequests = async (
+        requests: Array<{ q: string; page: number; store?: string }>,
+        chunkSize: number,
+      ): Promise<{ anyHasMore: boolean }> => {
+        let anyHasMore = false;
+        for (let offset = 0; offset < requests.length; offset += chunkSize) {
+          const chunk = requests.slice(offset, offset + chunkSize);
+          const settledChunk = await Promise.allSettled(
+            chunk.map((req) => this.dazogeClient!.search(req)),
+          );
+          for (const settled of settledChunk) {
+            if (settled.status === "fulfilled" && settled.value) {
+              const items = settled.value.items ?? [];
+              addDazogeItems(items);
+              if (settled.value.hasMore && items.length > 0) {
+                anyHasMore = true;
+              }
+            }
+          }
+        }
+        return { anyHasMore };
+      };
+
+      const storeFilter = resolvedStore?.dazogeSlug ?? undefined;
+      let batchRequests: Array<{ q: string; page: number; store?: string }> = [];
+      let batchChunkSize = 4;
+
+      if (dazogeVariantsWithMore.length === 1) {
+        const variant = dazogeVariantsWithMore[0]!;
+        batchRequests = DAZOGE_OVERFETCH_BATCH1_PAGES.map((p) => ({
+          q: variant,
+          page: p,
+          store: storeFilter,
+        }));
+        batchChunkSize = DAZOGE_OVERFETCH_BATCH1_PAGES.length;
+      } else if (dazogeVariantsWithMore.length === 2) {
+        for (const variant of dazogeVariantsWithMore) {
+          for (const p of [2, 3, 4]) {
+            batchRequests.push({ q: variant, page: p, store: storeFilter });
+          }
+        }
+        batchChunkSize = DAZOGE_SUPPLEMENT_CONCURRENCY;
+      } else {
+        for (const variant of dazogeVariantsWithMore) {
+          for (const p of [2, 3]) {
+            batchRequests.push({ q: variant, page: p, store: storeFilter });
+          }
+        }
+        batchChunkSize = DAZOGE_SUPPLEMENT_CONCURRENCY;
+      }
+
+      const batch1 = await fetchDazogeRequests(batchRequests, batchChunkSize);
+      dazogeHasMore = batch1.anyHasMore;
 
       if (
         dazogeHasMore &&
         (sort === "price_asc" || sort === "unit_price_asc") &&
-        !storeRaw
+        !storeRaw &&
+        (!storeType || storeType.toLowerCase() === "grocery") &&
+        trimmedQuery
       ) {
-        const batch2 = await fetchDazogeBatch(DAZOGE_OVERFETCH_BATCH2_PAGES);
-        dazogeHasMore = batch2.hasMore && batch2.lastHadItems;
-
-        // Nikora uses barcode-less synthetic IDs (`nikora_NKR...`) on dazoge.info, so
-        // broad queries (>240 items) push Nikora items past page 10. Supplement page 1
-        // scoped to `store: "nikora"` so Nikora deals are included in global cheapest sorts.
-        if (
-          dazogeHasMore &&
-          (!storeType || storeType.toLowerCase() === "grocery")
-        ) {
-          try {
-            const nikoraResp = await this.dazogeClient.search({
-              q: dazogeQuery,
-              page: 1,
-              store: "nikora",
-            });
-            for (const item of nikoraResp.items ?? []) {
-              const key = extractDazogeProductId(item.href) ?? item.href;
-              if (!seenDazogeKeys.has(key)) {
-                seenDazogeKeys.add(key);
-                dazogeItems.push(item);
-              }
-            }
-          } catch {
-            // Non-fatal: keep already fetched results.
+        // Dynamically detect priority grocery chains missing (< 2 relevant hits) from our pool so far.
+        const storeHitCounts = new Map<string, number>();
+        const targetSector = storeType?.toLowerCase();
+        for (const gItem of gamigeItems) {
+          if (targetSector && gItem.storeType && gItem.storeType.toLowerCase() !== targetSector) {
+            continue;
           }
+          if (
+            applyGamigeRelevance &&
+            scoreAgainstQueries(gItem.name, baseQueries) < 1
+          ) {
+            continue;
+          }
+          if (matchesExcludeTerms(gItem.name, excludeTerms)) {
+            continue;
+          }
+          for (const rawStore of Object.keys(gItem.prices ?? {})) {
+            const canonical = canonicalizeStoreName(rawStore);
+            storeHitCounts.set(canonical, (storeHitCounts.get(canonical) ?? 0) + 1);
+          }
+        }
+        for (const dItem of dazogeItems) {
+          const def = findStoreDefinition(dItem.store?.name ?? "");
+          if (targetSector && def?.sector !== targetSector) {
+            continue;
+          }
+          if (scoreAgainstQueries(dItem.name, baseQueries) < 1) {
+            continue;
+          }
+          if (matchesExcludeTerms(dItem.name, excludeTerms)) {
+            continue;
+          }
+          const canonical = canonicalizeStoreName(dItem.store?.name ?? "");
+          storeHitCounts.set(canonical, (storeHitCounts.get(canonical) ?? 0) + 1);
+        }
+
+        const missingSlugs: string[] = [];
+        const maxStores =
+          baseQueries.length > 1
+            ? DAZOGE_MAX_SUPPLEMENT_STORES_MULTI_QUERY
+            : DAZOGE_MAX_SUPPLEMENT_STORES;
+        for (const slug of DAZOGE_PRIORITY_GROCERY_SLUGS) {
+          const def = findStoreByDazogeSlug(slug);
+          if (!def) continue;
+          const hits = storeHitCounts.get(def.canonicalName) ?? 0;
+          if (hits < 2) {
+            missingSlugs.push(slug);
+            if (missingSlugs.length >= maxStores) break;
+          }
+        }
+
+        if (missingSlugs.length > 0) {
+          const storeRequests = missingSlugs.map((slug) => ({
+            q: trimmedQuery,
+            page: 1,
+            store: slug,
+          }));
+          await fetchDazogeRequests(storeRequests, DAZOGE_SUPPLEMENT_CONCURRENCY);
+        } else {
+          // All priority chains already have >= 2 hits; fetch a small extra batch of global pages.
+          const primaryVariant = dazogeVariantsWithMore[0]!;
+          const extra = await fetchDazogeRequests(
+            DAZOGE_FALLBACK_EXTRA_PAGES.map((p) => ({
+              q: primaryVariant,
+              page: p,
+            })),
+            DAZOGE_SUPPLEMENT_CONCURRENCY,
+          );
+          dazogeHasMore = extra.anyHasMore;
         }
       }
     }
@@ -1211,29 +1753,21 @@ export class PriceAggregatorService {
     // Score both gamige and dazoge items for word-boundary relevance to suppress substring noise.
     const scoredGamige = gamigeItems.map((item) => ({
       item,
-      score: trimmedQuery ? scoreQueryRelevance(item.name, trimmedQuery) : (2 as const),
+      score: trimmedQuery
+        ? scoreAgainstQueries(item.name, baseQueries)
+        : (2 as const),
     }));
 
-    const queryHasGeorgian = trimmedQuery ? /[ა-ჰ]/.test(trimmedQuery) : false;
-    let applyGamigeRelevance = Boolean(trimmedQuery);
-    if (trimmedQuery && !queryHasGeorgian && scoredGamige.length > 0) {
-      const matchCount = scoredGamige.filter((entry) => entry.score >= 1).length;
-      if (matchCount / scoredGamige.length < 0.3) {
-        // Cross-script query (e.g. English 'milk' translated to Georgian results by gamige.com).
-        applyGamigeRelevance = false;
-      }
-    }
-
-    // Adaptive page-2 fetch for Gamige when page 1 of a noisy sort has fewer exact matches than limit.
+    // Adaptive page-2 fetch for Gamige when page 1 of a noisy sort has fewer strong matches than min(limit, 30).
     if (
       shouldQueryGamige &&
       sourceStatus.gamige === "ok" &&
       shouldOverfetchGamige &&
       gamigeHasMore &&
-      queryVariants.length <= 1 &&
       applyGamigeRelevance &&
+      trimmedQuery &&
       (sort === "price_asc" || sort === "unit_price_asc") &&
-      scoredGamige.filter((entry) => entry.score >= 2).length < limit
+      scoredGamige.filter((entry) => entry.score >= 2).length < Math.min(limit, 30)
     ) {
       try {
         const page2 = await this.gamigeClient.search({
@@ -1255,9 +1789,7 @@ export class PriceAggregatorService {
             gamigeItems.push(item);
             scoredGamige.push({
               item,
-              score: trimmedQuery
-                ? scoreQueryRelevance(item.name, trimmedQuery)
-                : (2 as const),
+              score: scoreAgainstQueries(item.name, baseQueries),
             });
           }
         }
@@ -1272,7 +1804,9 @@ export class PriceAggregatorService {
 
     const scoredDazoge = dazogeItems.map((item) => ({
       item,
-      score: trimmedQuery ? scoreQueryRelevance(item.name, trimmedQuery) : (2 as const),
+      score: trimmedQuery
+        ? scoreAgainstQueries(item.name, baseQueries)
+        : (2 as const),
     }));
 
     const hasRelevantAnywhere =
@@ -1296,8 +1830,28 @@ export class PriceAggregatorService {
       formatProduct(item, this.gamigeBaseUrl),
     );
     const scoreMap = new Map<FormattedProduct, 0 | 1 | 2 | 3>();
+    const quantityMap = new Map<FormattedProduct, ParsedQuantity | null>();
+    const exactUnitMap = new Map<FormattedProduct, number>();
+
     for (let i = 0; i < gamigeFormatted.length; i += 1) {
-      scoreMap.set(gamigeFormatted[i]!, filteredGamige[i]!.score);
+      const formatted = gamigeFormatted[i]!;
+      const raw = activeGamigeItems[i]!;
+      scoreMap.set(formatted, filteredGamige[i]!.score);
+      const quantity = parseProductQuantity({
+        size: raw.size,
+        name: raw.name,
+        storeType: raw.storeType,
+      });
+      quantityMap.set(formatted, quantity);
+      if (formatted.cheapestStore) {
+        const exact = computeExactComparableUnitPrice(
+          formatted.cheapestStore.price,
+          quantity,
+        );
+        if (exact !== null) {
+          exactUnitMap.set(formatted, exact);
+        }
+      }
     }
 
     const gamigeIndexByBarcode = new Map<string, number>();
@@ -1333,6 +1887,20 @@ export class PriceAggregatorService {
         });
         const merged = mergeStorePrices(gamigeOffers, [dazogeOffer], quantity);
         const dazogeUrl = buildDazogeProductUrl(this.dazogeBaseUrl, item.href);
+        const rawStoreCount =
+          typeof item.storeCount === "number" &&
+          Number.isFinite(item.storeCount) &&
+          item.storeCount > 0
+            ? item.storeCount
+            : null;
+        const mergedDistinctStores = new Set(
+          merged.priceEntries.map((p) => p.store),
+        ).size;
+        const bestStoreCount = Math.max(
+          existingFormatted.storeCount ?? 0,
+          rawStoreCount ?? 0,
+          mergedDistinctStores,
+        );
 
         const updatedFormatted: FormattedProduct = {
           ...existingFormatted,
@@ -1349,6 +1917,7 @@ export class PriceAggregatorService {
           storeSpread: merged.storeSpread,
           bestDiscount: merged.bestDiscount,
           prices: merged.priceEntries,
+          ...(bestStoreCount > mergedDistinctStores ? { storeCount: bestStoreCount } : {}),
           ...(merged.priceConflicts.length > 0
             ? { priceConflicts: merged.priceConflicts }
             : {}),
@@ -1358,12 +1927,34 @@ export class PriceAggregatorService {
           updatedFormatted,
           Math.max(existingScore, dazogeScore) as 0 | 1 | 2 | 3,
         );
+        quantityMap.set(updatedFormatted, quantity);
+        if (merged.bestPrice) {
+          const exact = computeExactComparableUnitPrice(merged.bestPrice.price, quantity);
+          if (exact !== null) {
+            exactUnitMap.set(updatedFormatted, exact);
+          }
+        }
         mergedIndices.add(idx);
       } else {
         const standalone = this.formatDazogeSearchItem(item);
         if (standalone) {
           dazogeStandalone.push(standalone);
           scoreMap.set(standalone, dazogeScore);
+          const quantity = parseProductQuantity({
+            size: standalone.size,
+            name: standalone.name,
+            storeType: standalone.storeType,
+          });
+          quantityMap.set(standalone, quantity);
+          if (standalone.cheapestStore) {
+            const exact = computeExactComparableUnitPrice(
+              standalone.cheapestStore.price,
+              quantity,
+            );
+            if (exact !== null) {
+              exactUnitMap.set(standalone, exact);
+            }
+          }
         }
       }
     }
@@ -1380,14 +1971,31 @@ export class PriceAggregatorService {
 
     if (allStores) {
       combined = combined.filter(
-        (item) => new Set(item.prices.map((p) => p.store)).size >= 2,
+        (item) =>
+          new Set(item.prices.map((p) => p.store)).size >= 2 ||
+          (item.storeCount ?? 0) >= 2,
       );
+    }
+
+    // Apply `exclude` filtering over the full candidate pool before dedup, cheapestByStore, and slicing.
+    let excludedCount = 0;
+    if (excludeTerms.length > 0) {
+      const kept: FormattedProduct[] = [];
+      for (const item of combined) {
+        if (matchesExcludeTerms(item.name, excludeTerms)) {
+          excludedCount += 1;
+        } else {
+          kept.push(item);
+        }
+      }
+      combined = kept;
     }
 
     const applyRelevanceTiering = Boolean(trimmedQuery) && applyGamigeRelevance;
     const relevanceTier = (item: FormattedProduct): 0 | 1 | 2 | 3 =>
       scoreMap.get(item) ?? 0;
 
+    let dominantFamily: UnitFamily | null = null;
     if (sort === "price_asc") {
       combined.sort((a, b) => {
         if (applyRelevanceTiering) {
@@ -1423,7 +2031,7 @@ export class PriceAggregatorService {
         if (family === "measure") measureCount += 1;
         else if (family === "count") countCount += 1;
       }
-      const dominantFamily: UnitFamily | null =
+      dominantFamily =
         measureCount >= countCount && measureCount > 0
           ? "measure"
           : countCount > 0
@@ -1444,7 +2052,9 @@ export class PriceAggregatorService {
         }
         const fDiff = familyRank(a) - familyRank(b);
         if (fDiff !== 0) return fDiff;
-        const unitDiff = getComparableUnitPrice(a) - getComparableUnitPrice(b);
+        const unitA = exactUnitMap.get(a) ?? getComparableUnitPrice(a);
+        const unitB = exactUnitMap.get(b) ?? getComparableUnitPrice(b);
+        const unitDiff = unitA - unitB;
         if (unitDiff !== 0) return unitDiff;
         return (
           (a.cheapestStore?.price ?? Number.POSITIVE_INFINITY) -
@@ -1464,6 +2074,19 @@ export class PriceAggregatorService {
           (a.bestDiscount?.discountPercent ?? 0),
       );
     }
+
+    // Conservatively collapse barcode-less near-duplicates after ranking.
+    combined = collapseNearDuplicates(combined);
+
+    // Compute cheapestByStore across ALL filtered offers (scanning every item's prices[]) before slicing.
+    const cheapestByStore = computeCheapestByStore({
+      items: combined,
+      sort,
+      applyRelevanceTiering,
+      dominantFamily,
+      scoreMap,
+      quantityMap,
+    });
 
     const activeSources: DataSource[] = [];
     if (sourceStatus.gamige === "ok") activeSources.push("gamige");
@@ -1495,22 +2118,32 @@ export class PriceAggregatorService {
       );
     }
 
+    const filters: AggregatedSearchResult["filters"] = {
+      storeType: storeType ?? null,
+      category: category ?? null,
+      store: storeRaw ?? null,
+      canonicalStore: resolvedStore?.canonicalName ?? null,
+      sort,
+      allStores,
+      lang,
+    };
+    if (excludeTerms.length > 0) {
+      filters.exclude = excludeTerms;
+    }
+    if (cleanAltQueries.length > 0) {
+      filters.altQueries = cleanAltQueries;
+    }
+
     return {
       query: trimmedQuery ?? null,
-      filters: {
-        storeType: storeType ?? null,
-        category: category ?? null,
-        store: storeRaw ?? null,
-        canonicalStore: resolvedStore?.canonicalName ?? null,
-        sort,
-        allStores,
-        lang,
-      },
+      filters,
       currency: "GEL",
       sources: activeSources,
       sourceStatus,
       warnings,
       hints,
+      excludedCount,
+      cheapestByStore,
       pagination: {
         page,
         limit,

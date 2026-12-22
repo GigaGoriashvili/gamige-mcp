@@ -1,4 +1,5 @@
 import { InMemoryCacheStore } from "./cache/memory-cache.js";
+import { TieredRedisCacheStore } from "./cache/redis-cache.js";
 import { DazogeApiClient } from "./client/dazoge-client.js";
 import { GamigeApiClient } from "./client/gamige-client.js";
 import { loadConfig } from "./config.js";
@@ -18,10 +19,16 @@ function main(): void {
     redis: redisConfig,
   });
 
-  const cache = new InMemoryCacheStore({
+  const l1Cache = new InMemoryCacheStore({
     defaultTtlMs: config.cacheDefaultTtlMs,
     maxEntries: config.cacheMaxEntries,
   });
+  const cache = redisConfig
+    ? new TieredRedisCacheStore({
+        l1: l1Cache,
+        redis: { url: redisConfig.url, token: redisConfig.token },
+      })
+    : l1Cache;
 
   const client = new GamigeApiClient({
     baseUrl: config.gamigeBaseUrl,

@@ -298,10 +298,14 @@ export function parseProductQuantity(input: {
   return fromSize;
 }
 
-export function computeUnitPrice(
+/**
+ * Returns the unrounded unit price normalized to a comparable scale
+ * (GEL per 1kg for "100g", GEL per 1L/1pc/1tab otherwise) for accurate sorting.
+ */
+export function computeExactComparableUnitPrice(
   price: number,
   quantity: ParsedQuantity | null,
-): UnitPrice | null {
+): number | null {
   if (
     !quantity ||
     !Number.isFinite(price) ||
@@ -319,6 +323,20 @@ export function computeUnitPrice(
     quantity.standardUnits >= 100 &&
     price / (quantity.standardUnits / 10) < 0.35
   ) {
+    return null;
+  }
+
+  return quantity.unit === "100g"
+    ? price / (quantity.standardUnits / 10)
+    : price / quantity.standardUnits;
+}
+
+export function computeUnitPrice(
+  price: number,
+  quantity: ParsedQuantity | null,
+): UnitPrice | null {
+  const exactComparable = computeExactComparableUnitPrice(price, quantity);
+  if (exactComparable === null || !quantity) {
     return null;
   }
 

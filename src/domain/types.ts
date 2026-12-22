@@ -75,7 +75,46 @@ export interface FormattedProduct {
   storeSpread: PriceSpread | null;
   bestDiscount: BestDiscount | null;
   prices: StorePriceEntry[];
+  storeCount?: number | null;
   priceConflicts?: PriceConflictSummary[];
+}
+
+export interface CheapestByStoreEntry {
+  store: string;
+  id: string;
+  name: string;
+  size?: string;
+  price: number;
+  oldPrice?: number;
+  unitPrice?: string;
+}
+
+export interface CompactStorePrice {
+  store: string;
+  price: number;
+  oldPrice?: number;
+  priceConflict?: boolean;
+}
+
+export interface CompactSearchProduct {
+  id: string;
+  name: string;
+  size?: string;
+  category?: string;
+  barcode?: string;
+  cheapestStore: StorePriceSummary | null;
+  unitPrice?: string;
+  bestDiscount?: {
+    store: string;
+    price: number;
+    oldPrice: number;
+    discountPercent: number;
+  };
+  storeCount?: number;
+  priceConflicts?: PriceConflictSummary[];
+  prices: CompactStorePrice[];
+  url: string;
+  sources: DataSource[];
 }
 
 export interface CompareStoreDetail {

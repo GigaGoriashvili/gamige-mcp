@@ -11,6 +11,8 @@ import { canonicalizeStoreName } from "./store-registry.js";
 import { computeUnitPrice, parseProductQuantity } from "./unit-price.js";
 import type {
   BestDiscount,
+  CompactSearchProduct,
+  CompactStorePrice,
   CompareStoreDetail,
   FormattedBranch,
   FormattedCategoriesResult,
@@ -183,6 +185,62 @@ export function formatProduct(
     bestDiscount,
     prices,
   };
+}
+
+export function formatCompactSearchProduct(
+  product: FormattedProduct,
+): CompactSearchProduct {
+  const prices: CompactStorePrice[] = product.prices.map((entry) => {
+    const compactEntry: CompactStorePrice = {
+      store: entry.store,
+      price: entry.price,
+    };
+    if (entry.oldPrice !== null) {
+      compactEntry.oldPrice = entry.oldPrice;
+    }
+    if (entry.priceConflict) {
+      compactEntry.priceConflict = true;
+    }
+    return compactEntry;
+  });
+
+  const compact: CompactSearchProduct = {
+    id: product.id,
+    name: product.name,
+    cheapestStore: product.cheapestStore,
+    prices,
+    url: product.url,
+    sources: product.sources,
+  };
+
+  if (product.size) {
+    compact.size = product.size;
+  }
+  if (product.category) {
+    compact.category = product.category;
+  }
+  if (product.barcode) {
+    compact.barcode = product.barcode;
+  }
+  if (product.unitPrice) {
+    compact.unitPrice = product.unitPrice.label;
+  }
+  if (product.bestDiscount) {
+    compact.bestDiscount = {
+      store: product.bestDiscount.store,
+      price: product.bestDiscount.price,
+      oldPrice: product.bestDiscount.oldPrice,
+      discountPercent: product.bestDiscount.discountPercent,
+    };
+  }
+  if (typeof product.storeCount === "number" && product.storeCount > 1) {
+    compact.storeCount = product.storeCount;
+  }
+  if (product.priceConflicts && product.priceConflicts.length > 0) {
+    compact.priceConflicts = product.priceConflicts;
+  }
+
+  return compact;
 }
 
 export function formatCompareResult(
