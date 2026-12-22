@@ -2,3 +2,5 @@ User-agent: *
 Disallow: /mcp
 Disallow: /api/
 Allow: /
+
+Sitemap: https://gamige-mcp.vercel.app/sitemap.xml

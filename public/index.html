@@ -3,21 +3,100 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Gamige</title>
+    <title>Gamige — Georgian Retail Price Aggregator (MCP)</title>
     <meta
       name="description"
-      content="Gamige MCP server — Georgian retail price aggregator across gamige.com and dazoge.info."
+      content="Gamige is a Model Context Protocol (MCP) aggregator server combining gamige.com and dazoge.info for Georgian retail price comparison, barcode lookup, discounts, unit prices, fuel prices, mobile tariffs, and nearest branches."
     />
+    <link rel="canonical" href="https://gamige-mcp.vercel.app/" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="128x128" href="/icon.png" />
     <link rel="icon" type="image/png" sizes="64x64" href="/icon-64.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <style>
+      body {
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        max-width: 680px;
+        margin: 48px auto;
+        padding: 0 20px;
+        line-height: 1.6;
+        color: #111827;
+        background: #f9fafb;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        margin-bottom: 16px;
+      }
+      .header img {
+        width: 48px;
+        height: 48px;
+        border-radius: 12px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 28px;
+      }
+      h2 {
+        margin-top: 28px;
+        font-size: 18px;
+      }
+      ul {
+        padding-left: 20px;
+      }
+      code {
+        background: #e5e7eb;
+        padding: 2px 6px;
+        border-radius: 4px;
+        font-size: 0.92em;
+      }
+      footer {
+        margin-top: 36px;
+        font-size: 13px;
+        color: #6b7280;
+      }
+    </style>
   </head>
   <body>
     <main>
-      <h1>Gamige</h1>
-      <p>MCP endpoint: <code>/mcp</code></p>
+      <div class="header">
+        <img src="/icon.png" alt="Gamige logo" width="48" height="48" />
+        <h1>Gamige</h1>
+      </div>
+      <p>
+        Gamige is a unified Model Context Protocol (MCP) aggregator server for
+        comparing retail prices across Georgia. It combines data from
+        <strong>gamige.com</strong> and <strong>dazoge.info</strong> behind a
+        single interface for AI assistants.
+      </p>
+
+      <h2>Capabilities</h2>
+      <ul>
+        <li>
+          <strong>Product search &amp; comparison:</strong> Search across 25
+          grocery, pharmacy, and alcohol chains with canonical Georgian store
+          names and standardized unit prices (per 100g, 1L, tablet, or unit).
+        </li>
+        <li>
+          <strong>Barcode lookup:</strong> Look up EAN/UPC barcodes across both
+          sources with optional nutrition analysis.
+        </li>
+        <li>
+          <strong>Local utilities:</strong> Top discounts, category listings,
+          fuel prices, mobile operator tariffs, and nearest branch lookup.
+        </li>
+      </ul>
+
+      <h2>Endpoint</h2>
+      <p>
+        Stateless Streamable HTTP MCP endpoint: <code>/mcp</code> (token
+        authentication required).
+      </p>
     </main>
+    <footer>
+      Aggregating public pricing data from gamige.com and dazoge.info.
+    </footer>
   </body>
 </html>
