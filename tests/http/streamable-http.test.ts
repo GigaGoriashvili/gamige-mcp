@@ -236,4 +236,52 @@ describe("Streamable HTTP MCP server", () => {
 
     warnSpy.mockRestore();
   });
+
+  it("flushes cache after handling an MCP tool request", async () => {
+    const cacheFlush = vi.fn(async () => {});
+    const cache = {
+      ...new NoopCacheStore(),
+      get: async () => undefined,
+      set: async () => {},
+      delete: async () => {},
+      clear: async () => {},
+      flush: cacheFlush,
+    };
+
+    const apiClient = new GamigeApiClient({
+      cache,
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(
+        jsonResp({ counts: { ყველა: 10, dairy: 5 } }),
+      ),
+      sleepFn: async () => {},
+    });
+
+    const app = createHttpApp({
+      client: apiClient,
+      cache,
+    });
+
+    const server: Server = await new Promise((resolve) => {
+      const s = app.listen(0, "127.0.0.1", () => resolve(s));
+    });
+    cleanups.push(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          server.close((err) => (err ? reject(err) : resolve()));
+        }),
+    );
+
+    const address = server.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(cacheFlush).toHaveBeenCalledWith(1_500);
+  });
 });

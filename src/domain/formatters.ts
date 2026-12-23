@@ -10,7 +10,13 @@ import type {
 import { canonicalizeStoreName } from "./store-registry.js";
 import { computeUnitPrice, parseProductQuantity } from "./unit-price.js";
 import type {
+  AggregatedBarcodeResult,
   BestDiscount,
+  CompactBarcodeResult,
+  CompactCompareProduct,
+  CompactCompareResult,
+  CompactCompareStore,
+  CompactDiscountProduct,
   CompactSearchProduct,
   CompactStorePrice,
   CompareStoreDetail,
@@ -246,6 +252,220 @@ export function formatCompactSearchProduct(
   return compact;
 }
 
+export function formatCompactDiscountProduct(
+  product: FormattedProduct,
+): CompactDiscountProduct {
+  const compact: CompactDiscountProduct = formatCompactSearchProduct(product);
+  if (product.storeSpread !== null) {
+    compact.storeSpread = product.storeSpread;
+  }
+  return compact;
+}
+
+function buildCompactCompareProduct(
+  product: Pick<
+    FormattedCompareResult["product"],
+    "id" | "name" | "size" | "category" | "storeType" | "barcode" | "url" | "urls" | "sources"
+  >,
+): CompactCompareProduct {
+  const compact: CompactCompareProduct = {
+    id: product.id,
+    name: product.name,
+    url: product.url,
+    urls: product.urls,
+    sources: product.sources,
+  };
+  if (product.size) {
+    compact.size = product.size;
+  }
+  if (product.category) {
+    compact.category = product.category;
+  }
+  if (product.storeType) {
+    compact.storeType = product.storeType;
+  }
+  if (product.barcode) {
+    compact.barcode = product.barcode;
+  }
+  return compact;
+}
+
+function buildCompactCompareStore(entry: CompareStoreDetail): CompactCompareStore {
+  const compact: CompactCompareStore = {
+    store: entry.store,
+    price: entry.price,
+    delta: entry.delta,
+    inStock: entry.inStock,
+    sources: entry.sources,
+  };
+  if (entry.oldPrice !== null) {
+    compact.oldPrice = entry.oldPrice;
+  }
+  if (entry.discountAmount !== null) {
+    compact.discountAmount = entry.discountAmount;
+  }
+  if (entry.discountPercent !== null) {
+    compact.discountPercent = entry.discountPercent;
+  }
+  if (entry.unitPrice) {
+    compact.unitPrice = entry.unitPrice.label;
+  }
+  if (entry.url) {
+    compact.url = entry.url;
+  }
+  if (entry.tradeInPrice !== null) {
+    compact.tradeInPrice = entry.tradeInPrice;
+  }
+  if (entry.priceConflict) {
+    compact.priceConflict = true;
+  }
+  return compact;
+}
+
+export function formatCompactCompareResult(
+  result: FormattedCompareResult,
+): CompactCompareResult {
+  const compact: CompactCompareResult = {
+    product: buildCompactCompareProduct(result.product),
+    currency: result.currency,
+    bestPrice: result.bestPrice,
+    stores: result.stores.map(buildCompactCompareStore),
+  };
+  if (result.unitPrice) {
+    compact.unitPrice = result.unitPrice.label;
+  }
+  if (result.priceSpread !== null) {
+    compact.priceSpread = result.priceSpread;
+  }
+  if (result.priceConflicts.length > 0) {
+    compact.priceConflicts = result.priceConflicts;
+  }
+  if (result.sourceStatus) {
+    compact.sourceStatus = result.sourceStatus;
+  }
+  if (result.warnings && result.warnings.length > 0) {
+    compact.warnings = result.warnings;
+  }
+  return compact;
+}
+
+export function formatCompactBarcodeResult(
+  result: AggregatedBarcodeResult,
+): CompactBarcodeResult {
+  const base: CompactBarcodeResult = {
+    found: result.found && result.product !== null,
+    barcode: result.barcode,
+    currency: result.currency,
+    sources: result.sources,
+    sourceStatus: result.sourceStatus,
+    product: null,
+  };
+
+  if (!result.found || !result.product) {
+    if (result.nutrition !== null) {
+      base.nutrition = result.nutrition;
+    }
+    if (result.warnings.length > 0) {
+      base.warnings = result.warnings;
+    }
+    return base;
+  }
+
+  const product = result.product;
+  const useComparison =
+    result.comparison !== null &&
+    result.comparison.product.sources.length >= product.sources.length;
+
+  if (useComparison && result.comparison) {
+    const compactCmp = formatCompactCompareResult(result.comparison);
+    const mergedProduct: CompactCompareProduct = {
+      ...compactCmp.product,
+      ...(compactCmp.product.size === undefined && product.size
+        ? { size: product.size }
+        : {}),
+      ...(compactCmp.product.category === undefined && product.category
+        ? { category: product.category }
+        : {}),
+      ...(compactCmp.product.storeType === undefined && product.storeType
+        ? { storeType: product.storeType }
+        : {}),
+      ...(compactCmp.product.barcode === undefined && product.barcode
+        ? { barcode: product.barcode }
+        : {}),
+    };
+    base.product = mergedProduct;
+    base.bestPrice = compactCmp.bestPrice;
+    if (compactCmp.unitPrice !== undefined) {
+      base.unitPrice = compactCmp.unitPrice;
+    }
+    if (compactCmp.priceSpread !== undefined) {
+      base.priceSpread = compactCmp.priceSpread;
+    }
+    if (compactCmp.priceConflicts !== undefined) {
+      base.priceConflicts = compactCmp.priceConflicts;
+    }
+    base.stores = compactCmp.stores;
+  } else {
+    base.product = buildCompactCompareProduct(product);
+    base.bestPrice = product.cheapestStore;
+    if (product.unitPrice) {
+      base.unitPrice = product.unitPrice.label;
+    }
+    if (
+      product.storeSpread &&
+      product.cheapestStore &&
+      product.highestPrice
+    ) {
+      base.priceSpread = {
+        minPrice: product.cheapestStore.price,
+        maxPrice: product.highestPrice.price,
+        savingsAmount: product.storeSpread.amount,
+        savingsPercent: product.storeSpread.percent,
+      };
+    }
+    if (product.priceConflicts && product.priceConflicts.length > 0) {
+      base.priceConflicts = product.priceConflicts;
+    }
+    base.stores = product.prices.map((entry) => {
+      const store: CompactCompareStore = {
+        store: entry.store,
+        price: entry.price,
+        delta: entry.deltaFromCheapest,
+        inStock: true,
+        sources: entry.sources,
+      };
+      if (entry.oldPrice !== null) {
+        store.oldPrice = entry.oldPrice;
+      }
+      if (entry.discountAmount !== null) {
+        store.discountAmount = entry.discountAmount;
+      }
+      if (entry.discountPercent !== null) {
+        store.discountPercent = entry.discountPercent;
+      }
+      if (entry.unitPrice) {
+        store.unitPrice = entry.unitPrice.label;
+      }
+      if (entry.priceConflict) {
+        store.priceConflict = true;
+      }
+      return store;
+    });
+  }
+
+  if (product.bestDiscount !== null) {
+    base.bestDiscount = product.bestDiscount;
+  }
+  if (result.nutrition !== null) {
+    base.nutrition = result.nutrition;
+  }
+  if (result.warnings.length > 0) {
+    base.warnings = result.warnings;
+  }
+
+  return base;
+}
+
 export function formatCompareResult(
   compare: GamigeCompareResponse,
   urls: GamigeProductUrlEntry[],
@@ -261,56 +481,44 @@ export function formatCompareResult(
     canonicalUrlMap.set(canonicalizeStoreName(entry.store), entry);
   }
 
-  const rawStores = compare.stores ?? [];
-  const sortedRaw = rawStores
-    .filter(
-      (entry) =>
-        typeof entry.price === "number" &&
-        Number.isFinite(entry.price) &&
-        entry.price > 0 &&
-        roundMoney(entry.price) > 0,
-    )
-    .sort(
-      (a, b) =>
-        a.price - b.price ||
-        canonicalizeStoreName(a.store).localeCompare(canonicalizeStoreName(b.store), "ka"),
-    );
-  const droppedInvalidStores = sortedRaw.length < rawStores.length;
+  const validOld = (price: number, oldRaw: number | null | undefined): number | null =>
+    typeof oldRaw === "number" && Number.isFinite(oldRaw) && oldRaw > price
+      ? roundMoney(oldRaw)
+      : null;
 
-  const minPrice = sortedRaw[0]?.price;
-  const quantity = parseProductQuantity({
-    size: compare.product.size,
-    name: compare.product.name,
-    storeType: compare.product.storeType,
-  });
+  interface DedupedCompareEntry {
+    store: string;
+    price: number;
+    oldPrice: number | null;
+    inStock: boolean;
+    url: string | null;
+    tradeInPrice: number | null;
+  }
 
-  const stores: CompareStoreDetail[] = sortedRaw.map((entry) => {
-    const canonicalStore = canonicalizeStoreName(entry.store);
+  const byCanonicalStore = new Map<string, DedupedCompareEntry>();
+  for (const entry of compare.stores ?? []) {
+    if (
+      typeof entry.price !== "number" ||
+      !Number.isFinite(entry.price) ||
+      entry.price <= 0
+    ) {
+      continue;
+    }
     const price = roundMoney(entry.price);
-    const oldRaw = entry.oldPrice ?? compare.product.oldPrices?.[entry.store] ?? null;
-    const discount = computeDiscount(price, oldRaw);
+    if (price <= 0) {
+      continue;
+    }
+
+    const canonicalStore = canonicalizeStoreName(entry.store);
     const urlEntry =
       exactUrlMap.get(entry.store) ??
       lowerUrlMap.get(entry.store.trim().toLowerCase()) ??
       canonicalUrlMap.get(canonicalStore);
 
-    const delta =
-      !droppedInvalidStores &&
-      typeof entry.delta === "number" &&
-      Number.isFinite(entry.delta)
-        ? roundMoney(entry.delta)
-        : minPrice !== undefined
-          ? roundMoney(price - roundMoney(minPrice))
-          : 0;
-
-    return {
+    const incoming: DedupedCompareEntry = {
       store: canonicalStore,
       price,
-      oldPrice: discount.oldPrice,
-      discountAmount: discount.discountAmount,
-      discountPercent: discount.discountPercent,
-      delta,
-      unitPrice: computeUnitPrice(price, quantity),
+      oldPrice: validOld(price, entry.oldPrice ?? compare.product.oldPrices?.[entry.store]),
       inStock: Boolean(entry.inStock),
       url: urlEntry?.url?.trim() ? urlEntry.url.trim() : null,
       tradeInPrice:
@@ -318,12 +526,74 @@ export function formatCompareResult(
         Number.isFinite(urlEntry.trade_in_price)
           ? roundMoney(urlEntry.trade_in_price)
           : null,
+    };
+
+    const existing = byCanonicalStore.get(canonicalStore);
+    if (!existing) {
+      byCanonicalStore.set(canonicalStore, incoming);
+      continue;
+    }
+
+    const incomingWins =
+      incoming.inStock !== existing.inStock
+        ? incoming.inStock
+        : incoming.price < existing.price;
+
+    if (incomingWins) {
+      byCanonicalStore.set(canonicalStore, {
+        ...incoming,
+        url: incoming.url ?? existing.url,
+        tradeInPrice: incoming.tradeInPrice ?? existing.tradeInPrice,
+        oldPrice: incoming.oldPrice ?? validOld(incoming.price, existing.oldPrice),
+      });
+    } else {
+      byCanonicalStore.set(canonicalStore, {
+        ...existing,
+        url: existing.url ?? incoming.url,
+        tradeInPrice: existing.tradeInPrice ?? incoming.tradeInPrice,
+        oldPrice: existing.oldPrice ?? validOld(existing.price, incoming.oldPrice),
+      });
+    }
+  }
+
+  const sortedEntries = [...byCanonicalStore.values()].sort(
+    (a, b) =>
+      Number(b.inStock) - Number(a.inStock) ||
+      a.price - b.price ||
+      a.store.localeCompare(b.store, "ka"),
+  );
+
+  const inStockEntries = sortedEntries.filter((e) => e.inStock);
+  const activePool = inStockEntries.length > 0 ? inStockEntries : sortedEntries;
+  const minPrice = activePool[0]?.price;
+
+  const quantity = parseProductQuantity({
+    size: compare.product.size,
+    name: compare.product.name,
+    storeType: compare.product.storeType,
+  });
+
+  const stores: CompareStoreDetail[] = sortedEntries.map((entry) => {
+    const discount = computeDiscount(entry.price, entry.oldPrice);
+    const delta = minPrice !== undefined ? roundMoney(entry.price - minPrice) : 0;
+
+    return {
+      store: entry.store,
+      price: entry.price,
+      oldPrice: discount.oldPrice,
+      discountAmount: discount.discountAmount,
+      discountPercent: discount.discountPercent,
+      delta,
+      unitPrice: computeUnitPrice(entry.price, quantity),
+      inStock: entry.inStock,
+      url: entry.url,
+      tradeInPrice: entry.tradeInPrice,
       sources: ["gamige"],
     };
   });
 
-  const firstStore = stores[0];
-  const lastStore = stores[stores.length - 1];
+  const firstActive = activePool[0];
+  const lastActive = activePool[activePool.length - 1];
 
   const hasValidUpstreamBestPrice =
     compare.bestPrice !== null &&
@@ -332,24 +602,28 @@ export function formatCompareResult(
     Number.isFinite(compare.bestPrice.price) &&
     roundMoney(compare.bestPrice.price) > 0;
 
-  const bestPrice = hasValidUpstreamBestPrice
-    ? {
-        store: canonicalizeStoreName(compare.bestPrice!.store),
-        price: roundMoney(compare.bestPrice!.price),
-      }
-    : firstStore
-      ? { store: firstStore.store, price: firstStore.price }
+  const bestPrice = firstActive
+    ? { store: firstActive.store, price: firstActive.price }
+    : hasValidUpstreamBestPrice
+      ? {
+          store: canonicalizeStoreName(compare.bestPrice!.store),
+          price: roundMoney(compare.bestPrice!.price),
+        }
       : null;
 
   let priceSpread: FormattedCompareResult["priceSpread"] = null;
-  const distinctStores = new Set(stores.map((s) => s.store)).size;
-  if (firstStore && lastStore && distinctStores >= 2) {
-    const savingsAmount = roundMoney(lastStore.price - firstStore.price);
-    const savingsPercent =
-      lastStore.price > 0 ? roundMoney((savingsAmount / lastStore.price) * 100) : 0;
+  const distinctStores = new Set(activePool.map((s) => s.store)).size;
+  if (
+    firstActive &&
+    lastActive &&
+    distinctStores >= 2 &&
+    lastActive.price > firstActive.price
+  ) {
+    const savingsAmount = roundMoney(lastActive.price - firstActive.price);
+    const savingsPercent = roundMoney((savingsAmount / lastActive.price) * 100);
     priceSpread = {
-      minPrice: firstStore.price,
-      maxPrice: lastStore.price,
+      minPrice: firstActive.price,
+      maxPrice: lastActive.price,
       savingsAmount,
       savingsPercent,
     };

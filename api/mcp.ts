@@ -85,6 +85,7 @@ const getAuthTokens = createDynamicAuthTokenProvider({
 const mcpHandler = createStatelessMcpHandler({
   client,
   dazogeClient,
+  cache,
   baseUrl: config.gamigeBaseUrl,
   dazogeBaseUrl: config.dazogeBaseUrl,
   serverName: "Gamige",

@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { PriceAggregatorService } from "../../domain/aggregator.js";
+import { formatCompactCompareResult } from "../../domain/formatters.js";
 import {
   formatToolError,
   jsonResult,
@@ -36,7 +37,7 @@ export function registerCompareProductPricesTool(
           args.product_id,
           args.lang ?? "ka",
         );
-        return jsonResult(formatted);
+        return jsonResult(formatCompactCompareResult(formatted));
       } catch (error) {
         return formatToolError(
           error,

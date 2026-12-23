@@ -41,6 +41,7 @@ import {
   type ParsedQuantity,
 } from "./unit-price.js";
 import type {
+  AggregatedBarcodeResult,
   BestDiscount,
   CheapestByStoreEntry,
   CompareStoreDetail,
@@ -53,6 +54,8 @@ import type {
   SourceStatusMap,
   StorePriceEntry,
 } from "./types.js";
+
+export type { AggregatedBarcodeResult };
 
 export interface RawStoreOffer {
   store: string;
@@ -119,18 +122,6 @@ export interface AggregatedSearchResult {
   results: FormattedProduct[];
 }
 
-export interface AggregatedBarcodeResult {
-  found: boolean;
-  barcode: string;
-  currency: "GEL";
-  sources: DataSource[];
-  sourceStatus: SourceStatusMap;
-  warnings: string[];
-  product: FormattedProduct | null;
-  comparison: FormattedCompareResult | null;
-  nutrition: NormalizedNutritionAnalysis | null;
-}
-
 export interface PriceAggregatorOptions {
   gamigeBaseUrl?: string;
   dazogeBaseUrl?: string;
@@ -195,11 +186,26 @@ export function mergeStorePrices(
       oldPrice: validOldPrice(price, offer.oldPrice),
     };
     const existing = gamigeByStore.get(store);
-    if (!existing || normalized.price < existing.price) {
+    const incomingBetter =
+      !existing ||
+      (normalized.inStock !== existing.inStock
+        ? normalized.inStock
+        : normalized.price < existing.price);
+    if (incomingBetter) {
       gamigeByStore.set(store, {
         ...normalized,
         url: normalized.url ?? existing?.url ?? null,
         tradeInPrice: normalized.tradeInPrice ?? existing?.tradeInPrice ?? null,
+        oldPrice:
+          normalized.oldPrice ?? validOldPrice(normalized.price, existing?.oldPrice),
+      });
+    } else if (existing) {
+      gamigeByStore.set(store, {
+        ...existing,
+        url: existing.url ?? normalized.url ?? null,
+        tradeInPrice: existing.tradeInPrice ?? normalized.tradeInPrice ?? null,
+        oldPrice:
+          existing.oldPrice ?? validOldPrice(existing.price, normalized.oldPrice),
       });
     }
   }
@@ -217,8 +223,27 @@ export function mergeStorePrices(
       oldPrice: validOldPrice(price, offer.oldPrice),
     };
     const existing = dazogeByStore.get(store);
-    if (!existing || normalized.price < existing.price) {
-      dazogeByStore.set(store, normalized);
+    const incomingBetter =
+      !existing ||
+      (normalized.inStock !== existing.inStock
+        ? normalized.inStock
+        : normalized.price < existing.price);
+    if (incomingBetter) {
+      dazogeByStore.set(store, {
+        ...normalized,
+        url: normalized.url ?? existing?.url ?? null,
+        tradeInPrice: normalized.tradeInPrice ?? existing?.tradeInPrice ?? null,
+        oldPrice:
+          normalized.oldPrice ?? validOldPrice(normalized.price, existing?.oldPrice),
+      });
+    } else if (existing) {
+      dazogeByStore.set(store, {
+        ...existing,
+        url: existing.url ?? normalized.url ?? null,
+        tradeInPrice: existing.tradeInPrice ?? normalized.tradeInPrice ?? null,
+        oldPrice:
+          existing.oldPrice ?? validOldPrice(existing.price, normalized.oldPrice),
+      });
     }
   }
 
@@ -366,6 +391,7 @@ export function mergeStorePrices(
 
   rawMerged.sort(
     (a, b) =>
+      Number(b.inStock) - Number(a.inStock) ||
       a.price - b.price ||
       a.store.localeCompare(b.store, "ka") ||
       (a.sources[0] ?? "").localeCompare(b.sources[0] ?? ""),
@@ -373,12 +399,16 @@ export function mergeStorePrices(
 
   priceConflicts.sort((a, b) => a.store.localeCompare(b.store, "ka"));
 
-  const minPrice = rawMerged[0]?.price ?? null;
+  const inStockRaw = rawMerged.filter((entry) => entry.inStock);
+  const hasInStock = inStockRaw.length > 0;
+  const activeRawPool = hasInStock ? inStockRaw : rawMerged;
+  const minPrice = activeRawPool[0]?.price ?? null;
   let bestDiscount: BestDiscount | null = null;
 
   const stores: CompareStoreDetail[] = rawMerged.map((entry) => {
     const discount = computeDiscount(entry.price, entry.oldPrice);
     if (
+      (!hasInStock || entry.inStock) &&
       discount.oldPrice !== null &&
       discount.discountAmount !== null &&
       discount.discountPercent !== null
@@ -430,9 +460,10 @@ export function mergeStorePrices(
     return entry;
   });
 
-  const first = stores[0];
-  const last = stores[stores.length - 1];
-  const distinctStoreCount = new Set(stores.map((s) => s.store)).size;
+  const pricingPool = hasInStock ? stores.filter((s) => s.inStock) : stores;
+  const first = pricingPool[0];
+  const last = pricingPool[pricingPool.length - 1];
+  const distinctStoreCount = new Set(pricingPool.map((s) => s.store)).size;
 
   let storeSpread: PriceSpread | null = null;
   let comparePriceSpread: FormattedCompareResult["priceSpread"] = null;
@@ -796,6 +827,10 @@ function areNearDuplicateNames(nameA: string, nameB: string): boolean {
   return shared >= 2 && shared === smallerSize;
 }
 
+function distinctStoreCount(product: FormattedProduct): number {
+  return new Set(product.prices.map((p) => p.store)).size;
+}
+
 function sameStoreSets(a: FormattedProduct, b: FormattedProduct): boolean {
   const setA = new Set(a.prices.map((p) => p.store));
   const setB = new Set(b.prices.map((p) => p.store));
@@ -806,14 +841,39 @@ function sameStoreSets(a: FormattedProduct, b: FormattedProduct): boolean {
   return true;
 }
 
-function hasCompatibleSizeForDedup(a: FormattedProduct, b: FormattedProduct): boolean {
-  if (a.unitPrice && b.unitPrice) {
+function hasCompatibleSizeForDedup(
+  a: FormattedProduct,
+  b: FormattedProduct,
+  offerA?: StorePriceEntry,
+  offerB?: StorePriceEntry,
+): boolean {
+  const qtyA = parseProductQuantity({
+    size: a.size,
+    name: a.name,
+    storeType: a.storeType,
+  });
+  const qtyB = parseProductQuantity({
+    size: b.size,
+    name: b.name,
+    storeType: b.storeType,
+  });
+  if (qtyA && qtyB) {
+    const maxUnits = Math.max(qtyA.standardUnits, qtyB.standardUnits);
     return (
-      a.unitPrice.unit === b.unitPrice.unit &&
-      Math.abs(a.unitPrice.price - b.unitPrice.price) <= 0.05
+      qtyA.unit === qtyB.unit &&
+      Math.abs(qtyA.standardUnits - qtyB.standardUnits) <= maxUnits * 0.01
     );
   }
-  if (!a.unitPrice && !b.unitPrice) {
+
+  const unitA = offerA?.unitPrice ?? a.unitPrice;
+  const unitB = offerB?.unitPrice ?? b.unitPrice;
+  if (unitA && unitB) {
+    return (
+      unitA.unit === unitB.unit &&
+      Math.abs(unitA.price - unitB.price) <= 0.05
+    );
+  }
+  if (!qtyA && !qtyB && !unitA && !unitB) {
     const sizeA = a.size ? normalizeSearchText(a.size).replace(/\s+/g, "") : "";
     const sizeB = b.size ? normalizeSearchText(b.size).replace(/\s+/g, "") : "";
     return sizeA === sizeB;
@@ -828,12 +888,42 @@ function areNearDuplicates(a: FormattedProduct, b: FormattedProduct): boolean {
   if (barA && barB && barA !== barB) {
     return false;
   }
-  if (!a.cheapestStore || !b.cheapestStore) {
+  if (!a.cheapestStore || !b.cheapestStore || a.prices.length === 0 || b.prices.length === 0) {
     return false;
   }
-  const sameCheapest = a.cheapestStore.store === b.cheapestStore.store;
-  const atLeastOneSingleStore = a.prices.length === 1 || b.prices.length === 1;
-  if (!((sameCheapest && atLeastOneSingleStore) || sameStoreSets(a, b))) {
+
+  const storesA = distinctStoreCount(a);
+  const storesB = distinctStoreCount(b);
+
+  if (storesA === 1 || storesB === 1) {
+    const single = storesA === 1 ? a : b;
+    const other = storesA === 1 ? b : a;
+    let matchedSingle: StorePriceEntry | undefined;
+    let matchedOther: StorePriceEntry | undefined;
+
+    for (const singleOffer of single.prices) {
+      const otherOffer = other.prices.find(
+        (offer) =>
+          offer.store === singleOffer.store &&
+          Math.abs(offer.price - singleOffer.price) <= 0.05,
+      );
+      if (otherOffer) {
+        matchedSingle = singleOffer;
+        matchedOther = otherOffer;
+        break;
+      }
+    }
+
+    if (!matchedSingle || !matchedOther) {
+      return false;
+    }
+    if (!hasCompatibleSizeForDedup(single, other, matchedSingle, matchedOther)) {
+      return false;
+    }
+    return areNearDuplicateNames(a.name, b.name);
+  }
+
+  if (!sameStoreSets(a, b)) {
     return false;
   }
   if (Math.abs(a.cheapestStore.price - b.cheapestStore.price) > 0.05) {
@@ -847,7 +937,8 @@ function areNearDuplicates(a: FormattedProduct, b: FormattedProduct): boolean {
 
 /**
  * Conservatively collapses barcode-less near-duplicates in an already-sorted list,
- * keeping the better-ranked / richer entry. Never collapses distinct EAN barcodes.
+ * keeping the better-ranked / richer entry. Never collapses distinct EAN barcodes
+ * and never drops a multi-store record in favor of a single-store subset.
  */
 export function collapseNearDuplicates(items: FormattedProduct[]): FormattedProduct[] {
   const kept: FormattedProduct[] = [];
@@ -858,6 +949,28 @@ export function collapseNearDuplicates(items: FormattedProduct[]): FormattedProd
       continue;
     }
     const existing = kept[existingIdx]!;
+    const existingStores = distinctStoreCount(existing);
+    const candidateStores = distinctStoreCount(candidate);
+
+    if (candidateStores > existingStores) {
+      kept[existingIdx] = candidate;
+      // Prune any other smaller subsets in `kept` that are also absorbed by `candidate`.
+      for (let j = kept.length - 1; j >= 0; j -= 1) {
+        if (j === existingIdx) continue;
+        const other = kept[j]!;
+        if (
+          distinctStoreCount(other) < candidateStores &&
+          areNearDuplicates(other, candidate)
+        ) {
+          kept.splice(j, 1);
+        }
+      }
+      continue;
+    }
+    if (existingStores > candidateStores) {
+      continue;
+    }
+
     // Prefer richer multi-source / barcode / higher-store-count record when the candidate is strictly richer.
     const existingScore =
       (existing.sources.length > 1 ? 4 : 0) +
@@ -1049,7 +1162,7 @@ function computeCheapestByStore(params: {
 
   interface Candidate {
     entry: CheapestByStoreEntry;
-    relevanceBucket: 0 | 1 | 2;
+    relevanceBucket: 0 | 1 | 2 | 3;
     familyRank: 0 | 1 | 2;
     compareValue: number;
   }
@@ -1058,13 +1171,7 @@ function computeCheapestByStore(params: {
 
   for (const item of items) {
     const score = scoreMap.get(item) ?? 0;
-    const relevanceBucket: 0 | 1 | 2 = !applyRelevanceTiering
-      ? 2
-      : score >= 2
-        ? 2
-        : score >= 1
-          ? 1
-          : 0;
+    const relevanceBucket: 0 | 1 | 2 | 3 = !applyRelevanceTiering ? 3 : score;
     const quantity = quantityMap.get(item) ?? null;
 
     for (const offer of item.prices) {
@@ -1143,6 +1250,9 @@ function computeCheapestByStore(params: {
 
   return [...bestByStore.values()]
     .sort((a, b) => {
+      if (applyRelevanceTiering && a.relevanceBucket !== b.relevanceBucket) {
+        return b.relevanceBucket - a.relevanceBucket;
+      }
       if (sort === "unit_price_asc") {
         if (a.familyRank !== b.familyRank) return a.familyRank - b.familyRank;
         if (a.compareValue !== b.compareValue) return a.compareValue - b.compareValue;
@@ -2533,10 +2643,13 @@ export class PriceAggregatorService {
     }
 
     // Gamige product ID (or bare numeric barcode)
+    if (/^\d{12,14}$/.test(parsed.rawId)) {
+      return this.compareBareBarcode(parsed.rawId, productId, lang);
+    }
+
     sourceStatus.gamige = "ok";
     let gamigeCompare: GamigeCompareResponse | null = null;
     let gamigeUrls: GamigeProductUrlEntry[] = [];
-    let gamigeError: unknown = null;
 
     try {
       const [cmp, urls] = await Promise.all([
@@ -2546,18 +2659,13 @@ export class PriceAggregatorService {
       gamigeCompare = cmp;
       gamigeUrls = urls;
     } catch (err) {
-      gamigeError = err;
-      if (isNotFoundError(err) && isStandardBarcode(parsed.rawId) && this.dazogeClient) {
-        sourceStatus.gamige = "ok";
-      } else {
-        sourceStatus.gamige = "error";
-        warnings.push(`gamige.com compare failed: ${extractErrorMessage(err)}`);
+      if (/^\d{8,11}$/.test(parsed.rawId) && isNotFoundError(err)) {
+        return this.compareBareBarcode(parsed.rawId, productId, lang, err);
       }
+      throw err;
     }
 
-    const barcodeToQuery =
-      gamigeCompare?.product.barcode?.trim() ||
-      (isStandardBarcode(parsed.rawId) ? parsed.rawId : null);
+    const barcodeToQuery = gamigeCompare.product.barcode?.trim() || null;
 
     let dazogeProduct: DazogeProductResponse | null = null;
     if (this.dazogeClient && barcodeToQuery && isStandardBarcode(barcodeToQuery)) {
@@ -2570,18 +2678,100 @@ export class PriceAggregatorService {
       }
     }
 
+    return this.buildMergedCompareResult({
+      gamigeCompare,
+      gamigeUrls,
+      dazogeProduct,
+      dazogeRawId: dazogeProduct ? barcodeToQuery : null,
+      sourceStatus,
+      warnings,
+    });
+  }
+
+  private async compareBareBarcode(
+    barcode: string,
+    productId: string,
+    lang: GamigeLang,
+    fallbackNotFoundError?: unknown,
+  ): Promise<FormattedCompareResult> {
+    const sourceStatus: SourceStatusMap = {
+      gamige: "ok",
+      dazoge: this.dazogeClient ? "ok" : "skipped",
+    };
+    const warnings: string[] = [];
+
+    const [gamigeLookupSettled, dazogeSettled] = await Promise.allSettled([
+      this.gamigeClient.lookupBarcode(barcode),
+      this.dazogeClient
+        ? this.dazogeClient.getProduct(barcode)
+        : Promise.resolve(null),
+    ]);
+
+    let dazogeProduct: DazogeProductResponse | null = null;
+    if (this.dazogeClient) {
+      if (dazogeSettled.status === "fulfilled") {
+        dazogeProduct = dazogeSettled.value;
+      } else {
+        sourceStatus.dazoge = "error";
+        warnings.push(
+          `dazoge.info lookup failed: ${extractErrorMessage(dazogeSettled.reason)}`,
+        );
+      }
+    }
+
+    let gamigeCompare: GamigeCompareResponse | null = null;
+    let gamigeUrls: GamigeProductUrlEntry[] = [];
+    let gamigeError: unknown = null;
+
+    if (gamigeLookupSettled.status === "fulfilled") {
+      const foundGamige = gamigeLookupSettled.value.product;
+      if (foundGamige) {
+        try {
+          const [cmp, urls] = await Promise.all([
+            this.gamigeClient.compareProduct(foundGamige.id, lang),
+            this.gamigeClient.getProductUrlsSafe(foundGamige.id),
+          ]);
+          gamigeCompare = cmp;
+          gamigeUrls = urls;
+        } catch (err) {
+          gamigeError = err;
+          sourceStatus.gamige = "error";
+          warnings.push(`gamige.com compare failed: ${extractErrorMessage(err)}`);
+        }
+      }
+    } else {
+      gamigeError = gamigeLookupSettled.reason;
+      sourceStatus.gamige = "error";
+      warnings.push(
+        `gamige.com barcode lookup failed: ${extractErrorMessage(gamigeLookupSettled.reason)}`,
+      );
+    }
+
     if (!gamigeCompare && !dazogeProduct) {
-      if (gamigeError) {
+      if (
+        gamigeError &&
+        (!this.dazogeClient ||
+          dazogeSettled.status === "rejected" ||
+          !isNotFoundError(gamigeError))
+      ) {
         throw gamigeError;
       }
-      throw new Error(`Product '${productId}' was not found.`);
+      if (this.dazogeClient && dazogeSettled.status === "rejected") {
+        throw dazogeSettled.reason;
+      }
+      if (fallbackNotFoundError) {
+        throw fallbackNotFoundError;
+      }
+      throw new Error(
+        `Product '${productId}' was not found on gamige.com${this.dazogeClient ? " or dazoge.info" : ""}.`,
+      );
     }
 
     return this.buildMergedCompareResult({
       gamigeCompare,
       gamigeUrls,
       dazogeProduct,
-      dazogeRawId: dazogeProduct ? barcodeToQuery : null,
+      dazogeRawId: dazogeProduct ? barcode : null,
       sourceStatus,
       warnings,
     });

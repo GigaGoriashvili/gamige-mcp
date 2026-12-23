@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { GamigeApiClient } from "../../client/gamige-client.js";
-import { formatProduct } from "../../domain/formatters.js";
+import { formatCompactDiscountProduct, formatProduct } from "../../domain/formatters.js";
 import {
   formatToolError,
   GAMIGE_ONLY_COVERAGE_NOTE,
@@ -40,7 +40,9 @@ export function registerGetTopDiscountsTool(
         const response = await client.getTopSavings(lang);
         const rawItems = response.results ?? [];
         const sliced = args.limit !== undefined ? rawItems.slice(0, args.limit) : rawItems;
-        const results = sliced.map((item) => formatProduct(item, baseUrl));
+        const results = sliced.map((item) =>
+          formatCompactDiscountProduct(formatProduct(item, baseUrl)),
+        );
 
         return jsonResult({
           source: "gamige",

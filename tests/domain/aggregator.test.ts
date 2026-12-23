@@ -2056,4 +2056,288 @@ describe("PriceAggregatorService", () => {
       price: 18.5,
     });
   });
+
+  it("routes bare EAN-13 directly to parallel lookupBarcode+dazoge, keeps 8-digit gamige IDs direct, and falls back for 8-digit EAN-8 on 404", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/search/barcode/4860051004237")) {
+        return jsonResp({
+          product: { id: "500", name: "სანტე მაწონი", barcode: "4860051004237", prices: { Goodwill: 2.5 }, slug: "matsoni" },
+        });
+      }
+      if (url.includes("/api/compare/500")) {
+        return jsonResp({
+          product: { id: "500", name: "სანტე მაწონი", barcode: "4860051004237", prices: { Goodwill: 2.5 }, slug: "matsoni" },
+          bestPrice: { store: "Goodwill", price: 2.5 },
+          stores: [{ store: "Goodwill", price: 2.5, delta: 0, inStock: true, oldPrice: null }],
+        });
+      }
+      if (url.includes("/api/compare/11338644")) {
+        return jsonResp({
+          product: { id: "11338644", name: "ETA Milk Frother", prices: { Kontakt: 29.99 }, slug: "eta" },
+          bestPrice: { store: "Kontakt", price: 29.99 },
+          stores: [{ store: "Kontakt", price: 29.99, delta: 0, inStock: true, oldPrice: null }],
+        });
+      }
+      if (url.includes("/api/compare/90162718")) {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (url.includes("/api/search/barcode/90162718")) {
+        return jsonResp({
+          product: { id: "777", name: "Red Bull 250ml", barcode: "90162718", prices: { Carrefour: 4.5 }, slug: "redbull" },
+        });
+      }
+      if (url.includes("/api/compare/777")) {
+        return jsonResp({
+          product: { id: "777", name: "Red Bull 250ml", barcode: "90162718", prices: { Carrefour: 4.5 }, slug: "redbull" },
+          bestPrice: { store: "Carrefour", price: 4.5 },
+          stores: [{ store: "Carrefour", price: 4.5, delta: 0, inStock: true, oldPrice: null }],
+        });
+      }
+      return jsonResp({ urls: [] });
+    });
+
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/product/4860051004237.json")) {
+        return jsonResp({
+          name: "სანტე მაწონი",
+          href: "/product/4860051004237/matsoni",
+          prices: [{ store_name: "ლიბრე", price: 220, old_price: 0 }],
+        });
+      }
+      if (url.includes("/api/product/90162718.json")) {
+        return jsonResp({
+          name: "Red Bull 250ml",
+          href: "/product/90162718/redbull",
+          prices: [{ store_name: "ნიკორა", price: 420, old_price: 0 }],
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+
+    // 1. Bare EAN-13 skips /api/compare/4860051004237 and merges both sources
+    const ean13 = await agg.compareProductPrices("4860051004237");
+    expect(gamigeFetch.mock.calls.some((c) => String(c[0]).includes("/api/compare/4860051004237"))).toBe(false);
+    expect(ean13.product.id).toBe("500");
+    expect(ean13.product.sources).toEqual(["gamige", "dazoge"]);
+    expect(ean13.stores.map((s) => s.store)).toEqual(["ლიბრე", "გუდვილი"]);
+
+    // 2. 8-digit gamige internal ID hits /api/compare/11338644 directly with zero barcode/dazoge calls
+    gamigeFetch.mockClear();
+    dazogeFetch.mockClear();
+    const internal8 = await agg.compareProductPrices("11338644");
+    expect(internal8.product.id).toBe("11338644");
+    expect(gamigeFetch.mock.calls.some((c) => String(c[0]).includes("/api/search/barcode/"))).toBe(false);
+    expect(dazogeFetch).not.toHaveBeenCalled();
+
+    // 3. 8-digit EAN-8 that 404s on /api/compare/90162718 falls back to parallel lookupBarcode + dazoge
+    gamigeFetch.mockClear();
+    dazogeFetch.mockClear();
+    const ean8 = await agg.compareProductPrices("90162718");
+    expect(ean8.product.id).toBe("777");
+    expect(ean8.product.sources).toEqual(["gamige", "dazoge"]);
+    expect(ean8.stores.map((s) => s.store)).toEqual(["ნიკორა", "კარფური"]);
+    expect(ean8.warnings).toBeUndefined();
+  });
+
+  it("prioritizes inStock offers over cheaper out-of-stock offers in mergeStorePrices and falls back when all are out of stock", () => {
+    const withInStock = mergeStorePrices(
+      [
+        { store: "Carrefour", price: 10.0, oldPrice: 20.0, inStock: false, url: null, tradeInPrice: null },
+        { store: "SPAR", price: 15.0, oldPrice: 18.0, inStock: true, url: null, tradeInPrice: null },
+      ],
+      [],
+    );
+    expect(withInStock.stores.map((s) => [s.store, s.inStock, s.delta])).toEqual([
+      ["სპარი", true, 0],
+      ["კარფური", false, -5],
+    ]);
+    expect(withInStock.bestPrice).toEqual({ store: "სპარი", price: 15.0 });
+    expect(withInStock.highestPrice).toEqual({ store: "სპარი", price: 15.0 });
+    expect(withInStock.storeSpread).toBeNull();
+    expect(withInStock.comparePriceSpread).toBeNull();
+    expect(withInStock.bestDiscount?.store).toBe("სპარი");
+
+    const allOutOfStock = mergeStorePrices(
+      [
+        { store: "Carrefour", price: 10.0, oldPrice: null, inStock: false, url: null, tradeInPrice: null },
+        { store: "SPAR", price: 15.0, oldPrice: null, inStock: false, url: null, tradeInPrice: null },
+      ],
+      [],
+    );
+    expect(allOutOfStock.bestPrice).toEqual({ store: "კარფური", price: 10.0 });
+    expect(allOutOfStock.storeSpread).toEqual({ amount: 5.0, percent: 33.33 });
+  });
+
+  it("keeps score=3 exact matches ahead of score=2 prefix matches in cheapestByStore (reproducing q='ზეთი')", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "shampoo",
+            name: "EZEL BEAUTY შამპუნი პრესტიჟი ზეთიხილი 1000 მლ*12",
+            prices: { Zgapari: 3.0 }, // score=2 prefix match, cheaper per L
+            slug: "shampoo",
+            storeType: "grocery",
+          },
+          {
+            id: "oil-real",
+            name: "მზესუმზირის ზეთი 1ლ",
+            prices: { Zgapari: 5.5 }, // score=3 exact whole word
+            slug: "oil-real",
+            storeType: "grocery",
+          },
+          {
+            id: "soap",
+            name: "საპონი ზეთისხილი 100გ",
+            prices: { Nikora: 1.5 }, // score=2 only chain
+            slug: "soap",
+            storeType: "grocery",
+          },
+        ],
+        total: 3,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "ზეთი", page: 1, hasMore: false, items: [] }),
+    );
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "ზეთი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+
+    expect(res.cheapestByStore.map((e) => [e.store, e.id])).toEqual([
+      ["ზღაპარი", "oil-real"],
+      ["ნიკორა", "soap"],
+    ]);
+  });
+
+  it("collapses tied and non-cheapest single-store subsets into multi-store records regardless of order while keeping distinct sizes and barcodes separate", () => {
+    const makeOffer = (store: string, price: number, unitPrice: { price: number; unit: "100g" | "1L" | "1pc" | "1tab"; label: string }, delta = 0) => ({
+      store,
+      price,
+      oldPrice: null,
+      discountAmount: null,
+      discountPercent: null,
+      deltaFromCheapest: delta,
+      unitPrice,
+      sources: ["gamige" as const],
+    });
+    const base = {
+      category: "pharmacy",
+      storeType: "pharmacy",
+      url: "https://gamige.com/p/1",
+      urls: { gamige: "https://gamige.com/p/1" },
+      sources: ["gamige" as const],
+      image: null,
+      priceTrend: null,
+      storeSpread: null,
+      bestDiscount: null,
+    };
+    const u1 = { price: 3.99, unit: "1pc" as const, label: "3.99 ₾/ც" };
+    const u35 = { price: 3.5, unit: "1L" as const, label: "3.50 ₾/1ლ" };
+    const u45 = { price: 4.5, unit: "1L" as const, label: "4.50 ₾/1ლ" };
+    const u9 = { price: 9.0, unit: "1L" as const, label: "9.00 ₾/1ლ" };
+
+    // 1. Tied-price pharmacy duplicate: [ავერსი 3.99, პსპ 3.99, ფარმადეპო 4.96] + [პსპ 3.99]
+    const multiTied = {
+      ...base,
+      id: "multi-tied",
+      name: "ნუროფენი სუსპენზია 100მლ",
+      size: "100მლ",
+      barcode: null,
+      cheapestStore: { store: "ავერსი", price: 3.99 },
+      highestPrice: { store: "ფარმადეპო", price: 4.96 },
+      unitPrice: u1,
+      prices: [
+        makeOffer("ავერსი", 3.99, u1, 0),
+        makeOffer("პსპ", 3.99, u1, 0),
+        makeOffer("ფარმადეპო", 4.96, { price: 4.96, unit: "1pc", label: "4.96 ₾/ც" }, 0.97),
+      ],
+    };
+    const singlePsp = {
+      ...base,
+      id: "single-psp",
+      name: "ნუროფენი სუსპენზია 100მლ",
+      size: "100მლ",
+      barcode: null,
+      cheapestStore: { store: "პსპ", price: 3.99 },
+      highestPrice: { store: "პსპ", price: 3.99 },
+      unitPrice: u1,
+      prices: [makeOffer("პსპ", 3.99, u1, 0)],
+    };
+    expect(collapseNearDuplicates([multiTied, singlePsp]).map((i) => i.id)).toEqual(["multi-tied"]);
+    expect(collapseNearDuplicates([singlePsp, multiTied]).map((i) => i.id)).toEqual(["multi-tied"]);
+
+    // 2. Non-cheapest store duplicate: [ავერსი 3.50, პსპ 4.50] + [პსპ 4.50] in BOTH orders + [singleA, singleB, multi]
+    const multiNonCheapest = {
+      ...base,
+      id: "multi-nc",
+      name: "ბორჯომი მინერალური 1ლ",
+      size: "1ლ",
+      barcode: null,
+      cheapestStore: { store: "ავერსი", price: 3.5 },
+      highestPrice: { store: "პსპ", price: 4.5 },
+      unitPrice: u35,
+      prices: [makeOffer("ავერსი", 3.5, u35, 0), makeOffer("პსპ", 4.5, u45, 1.0)],
+    };
+    const singleAversi = {
+      ...base,
+      id: "single-aversi",
+      name: "ბორჯომი მინერალური 1ლ",
+      size: "1ლ",
+      barcode: null,
+      cheapestStore: { store: "ავერსი", price: 3.5 },
+      highestPrice: { store: "ავერსი", price: 3.5 },
+      unitPrice: u35,
+      prices: [makeOffer("ავერსი", 3.5, u35, 0)],
+    };
+    const singleNonCheapest = {
+      ...base,
+      id: "single-nc",
+      name: "ბორჯომი მინერალური 1ლ",
+      size: "1ლ",
+      barcode: null,
+      cheapestStore: { store: "პსპ", price: 4.5 },
+      highestPrice: { store: "პსპ", price: 4.5 },
+      unitPrice: u45,
+      prices: [makeOffer("პსპ", 4.5, u45, 0)],
+    };
+    expect(collapseNearDuplicates([multiNonCheapest, singleNonCheapest]).map((i) => i.id)).toEqual(["multi-nc"]);
+    expect(collapseNearDuplicates([singleNonCheapest, multiNonCheapest]).map((i) => i.id)).toEqual(["multi-nc"]);
+    expect(collapseNearDuplicates([singleAversi, singleNonCheapest, multiNonCheapest]).map((i) => i.id)).toEqual(["multi-nc"]);
+
+    // 3. Distinct sizes (500ml vs 1L) at the same store must NOT collapse
+    const size500 = {
+      ...base,
+      id: "size-500",
+      name: "ბორჯომი მინერალური",
+      size: "500მლ",
+      barcode: null,
+      cheapestStore: { store: "პსპ", price: 4.5 },
+      highestPrice: { store: "პსპ", price: 4.5 },
+      unitPrice: u9,
+      prices: [makeOffer("პსპ", 4.5, u9, 0)],
+    };
+    expect(collapseNearDuplicates([multiNonCheapest, size500]).map((i) => i.id)).toEqual([
+      "multi-nc",
+      "size-500",
+    ]);
+
+    // 4. Distinct valid standard EAN barcodes must NOT collapse even when single is subset of multi
+    const eanMulti = { ...multiNonCheapest, id: "ean-multi", barcode: "4860051000011" };
+    const eanSingle = { ...singleNonCheapest, id: "ean-single", barcode: "4860051000028" };
+    expect(collapseNearDuplicates([eanMulti, eanSingle]).map((i) => i.id)).toEqual([
+      "ean-multi",
+      "ean-single",
+    ]);
+  });
 });

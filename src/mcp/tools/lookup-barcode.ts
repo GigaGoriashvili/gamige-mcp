@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { PriceAggregatorService } from "../../domain/aggregator.js";
+import { formatCompactBarcodeResult } from "../../domain/formatters.js";
 import {
   formatToolError,
   jsonResult,
@@ -41,21 +42,7 @@ export function registerLookupBarcodeTool(
           lang: args.lang ?? "ka",
         });
 
-        const payload: Record<string, unknown> = {
-          found: result.found,
-          barcode: result.barcode,
-          currency: result.currency,
-          sources: result.sources,
-          sourceStatus: result.sourceStatus,
-          product: result.product,
-          comparison: result.comparison,
-          nutrition: result.nutrition,
-        };
-        if (result.warnings.length > 0) {
-          payload.warnings = result.warnings;
-        }
-
-        return jsonResult(payload);
+        return jsonResult(formatCompactBarcodeResult(result));
       } catch (error) {
         return formatToolError(
           error,

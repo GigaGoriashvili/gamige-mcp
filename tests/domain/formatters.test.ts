@@ -3,6 +3,9 @@ import {
   buildGamigeProductUrl,
   formatBranches,
   formatCategories,
+  formatCompactBarcodeResult,
+  formatCompactCompareResult,
+  formatCompactDiscountProduct,
   formatCompactSearchProduct,
   formatCompareResult,
   formatFuelPrices,
@@ -332,5 +335,164 @@ describe("formatters", () => {
       { store: "სპარი", price: 4.5, delta: 0 },
       { store: "აგროჰაბი", price: 5.5, delta: 1 },
     ]);
+  });
+
+  it("prioritizes inStock, deduplicates canonical store names, and returns priceSpread=null on tied prices in formatCompareResult", () => {
+    const compared = formatCompareResult(
+      {
+        product: {
+          id: "p-oos",
+          name: "Coffee 250g",
+          size: "250g",
+          prices: { Carrefour: 12.0, Goodwill: 15.0, SPAR: 15.0 },
+          oldPrices: { Carrefour: 18.0 },
+          storeType: "grocery",
+        },
+        bestPrice: { store: "Carrefour", price: 12.0 },
+        stores: [
+          { store: "Carrefour", price: 12.0, delta: 0, inStock: false, oldPrice: 18.0 },
+          { store: "Goodwill", price: 16.0, delta: 4.0, inStock: false, oldPrice: 20.0 },
+          { store: "გუდვილი", price: 15.0, delta: 3.0, inStock: true, oldPrice: null },
+          { store: "SPAR", price: 15.0, delta: 3.0, inStock: true, oldPrice: null },
+        ],
+      },
+      [
+        { store: "Goodwill", url: "https://goodwill.ge/coffee", price: 16.0, trade_in_price: 13.0 },
+      ],
+      "https://gamige.com",
+    );
+
+    expect(compared.bestPrice).toEqual({ store: "გუდვილი", price: 15.0 });
+    expect(compared.priceSpread).toBeNull();
+    expect(compared.stores).toHaveLength(3);
+    expect(compared.stores[0]).toMatchObject({
+      store: "გუდვილი",
+      price: 15.0,
+      inStock: true,
+      delta: 0,
+      url: "https://goodwill.ge/coffee",
+      tradeInPrice: 13.0,
+      oldPrice: 20.0,
+    });
+    expect(compared.stores[1]).toMatchObject({
+      store: "სპარი",
+      price: 15.0,
+      inStock: true,
+      delta: 0,
+    });
+    expect(compared.stores[2]).toMatchObject({
+      store: "კარფური",
+      price: 12.0,
+      inStock: false,
+      delta: -3.0,
+    });
+  });
+
+  it("formats compact compare, barcode (unified + fallback + not found), and discount payloads without null bloat", () => {
+    const prod = formatProduct(
+      {
+        id: "7541",
+        name: "BASSO Olive Oil 500ml",
+        size: "500ml",
+        category: "grocery",
+        prices: { Agrohub: 12.95, Goodwill: 26.25 },
+        oldPrices: { Agrohub: 21.95 },
+        barcode: "8004123002752",
+        slug: "basso-7541",
+        storeType: "grocery",
+        image: "https://example.com/img.jpg",
+        priceTrend: "down",
+      },
+      "https://gamige.com",
+    );
+
+    const compactDiscount = formatCompactDiscountProduct(prod);
+    expect(compactDiscount.storeSpread).toEqual({ amount: 13.3, percent: 50.67 });
+    expect("image" in compactDiscount).toBe(false);
+    expect("urls" in compactDiscount).toBe(false);
+    expect("priceTrend" in compactDiscount).toBe(false);
+    expect("highestPrice" in compactDiscount).toBe(false);
+
+    const cmp = formatCompareResult(
+      {
+        product: {
+          id: "7541",
+          name: "BASSO Olive Oil 500ml",
+          size: "500ml",
+          prices: { Agrohub: 12.95, Goodwill: 26.25 },
+          oldPrices: { Agrohub: 21.95 },
+          barcode: "8004123002752",
+          slug: "basso-7541",
+          storeType: "grocery",
+          image: "https://example.com/img.jpg",
+          priceTrend: "down",
+        },
+        bestPrice: { store: "Agrohub", price: 12.95 },
+        stores: [
+          { store: "Agrohub", price: 12.95, delta: 0, inStock: true, oldPrice: 21.95 },
+          { store: "Goodwill", price: 26.25, delta: 13.3, inStock: true, oldPrice: null },
+        ],
+      },
+      [{ store: "Goodwill", url: "https://goodwill.ge/basso", price: 26.25 }],
+      "https://gamige.com",
+    );
+
+    const compactCmp = formatCompactCompareResult(cmp);
+    expect("image" in compactCmp.product).toBe(false);
+    expect("priceTrend" in compactCmp.product).toBe(false);
+    expect(compactCmp.unitPrice).toBe("25.90 ₾/1ლ");
+    expect("priceConflicts" in compactCmp).toBe(false);
+    expect("url" in compactCmp.stores[0]!).toBe(false);
+    expect(compactCmp.stores[1]?.url).toBe("https://goodwill.ge/basso");
+    expect("oldPrice" in compactCmp.stores[1]!).toBe(false);
+
+    const barcodeNotFound = formatCompactBarcodeResult({
+      found: false,
+      barcode: "0000",
+      currency: "GEL",
+      sources: [],
+      sourceStatus: { gamige: "ok", dazoge: "skipped" },
+      warnings: [],
+      product: null,
+      comparison: null,
+      nutrition: null,
+    });
+    expect(barcodeNotFound).toEqual({
+      found: false,
+      barcode: "0000",
+      currency: "GEL",
+      sources: [],
+      sourceStatus: { gamige: "ok", dazoge: "skipped" },
+      product: null,
+    });
+    expect("comparison" in barcodeNotFound).toBe(false);
+
+    const barcodeFallback = formatCompactBarcodeResult({
+      found: true,
+      barcode: "8004123002752",
+      currency: "GEL",
+      sources: ["gamige"],
+      sourceStatus: { gamige: "ok", dazoge: "skipped" },
+      warnings: ["gamige.com compare failed: HTTP 500"],
+      product: prod,
+      comparison: null,
+      nutrition: null,
+    });
+    expect("comparison" in barcodeFallback).toBe(false);
+    expect("nutrition" in barcodeFallback).toBe(false);
+    expect("prices" in barcodeFallback.product!).toBe(false);
+    expect(barcodeFallback.bestDiscount).toEqual(prod.bestDiscount);
+    expect(barcodeFallback.priceSpread).toEqual({
+      minPrice: 12.95,
+      maxPrice: 26.25,
+      savingsAmount: 13.3,
+      savingsPercent: 50.67,
+    });
+    expect(barcodeFallback.stores?.[0]).toMatchObject({
+      store: "აგროჰაბი",
+      price: 12.95,
+      inStock: true,
+      unitPrice: "25.90 ₾/1ლ",
+    });
   });
 });

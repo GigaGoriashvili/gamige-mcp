@@ -117,6 +117,49 @@ export interface CompactSearchProduct {
   sources: DataSource[];
 }
 
+export interface CompactDiscountProduct extends CompactSearchProduct {
+  storeSpread?: PriceSpread;
+}
+
+export interface CompactCompareProduct {
+  id: string;
+  name: string;
+  size?: string;
+  category?: string;
+  storeType?: string;
+  barcode?: string;
+  url: string;
+  urls: ProductUrls;
+  sources: DataSource[];
+}
+
+export interface CompactCompareStore {
+  store: string;
+  price: number;
+  oldPrice?: number;
+  discountAmount?: number;
+  discountPercent?: number;
+  delta: number;
+  unitPrice?: string;
+  inStock: boolean;
+  url?: string;
+  tradeInPrice?: number;
+  sources: DataSource[];
+  priceConflict?: boolean;
+}
+
+export interface CompactCompareResult {
+  product: CompactCompareProduct;
+  currency: "GEL";
+  bestPrice: StorePriceSummary | null;
+  unitPrice?: string;
+  priceSpread?: NonNullable<FormattedCompareResult["priceSpread"]>;
+  priceConflicts?: PriceConflictSummary[];
+  stores: CompactCompareStore[];
+  sourceStatus?: SourceStatusMap;
+  warnings?: string[];
+}
+
 export interface CompareStoreDetail {
   store: string;
   price: number;
@@ -158,6 +201,35 @@ export interface FormattedCompareResult {
   priceConflicts: PriceConflictSummary[];
   stores: CompareStoreDetail[];
   sourceStatus?: SourceStatusMap;
+  warnings?: string[];
+}
+
+export interface AggregatedBarcodeResult {
+  found: boolean;
+  barcode: string;
+  currency: "GEL";
+  sources: DataSource[];
+  sourceStatus: SourceStatusMap;
+  warnings: string[];
+  product: FormattedProduct | null;
+  comparison: FormattedCompareResult | null;
+  nutrition: NormalizedNutritionAnalysis | null;
+}
+
+export interface CompactBarcodeResult {
+  found: boolean;
+  barcode: string;
+  currency: "GEL";
+  sources: DataSource[];
+  sourceStatus: SourceStatusMap;
+  product: CompactCompareProduct | null;
+  bestPrice?: StorePriceSummary | null;
+  unitPrice?: string;
+  priceSpread?: NonNullable<FormattedCompareResult["priceSpread"]>;
+  bestDiscount?: BestDiscount;
+  priceConflicts?: PriceConflictSummary[];
+  stores?: CompactCompareStore[];
+  nutrition?: NormalizedNutritionAnalysis;
   warnings?: string[];
 }
 

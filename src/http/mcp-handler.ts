@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { CacheStore } from "../cache/cache-store.js";
 import type { DazogeApiClient } from "../client/dazoge-client.js";
 import type { GamigeApiClient } from "../client/gamige-client.js";
 import type { AlertService } from "../monitoring/alerts.js";
@@ -9,6 +10,7 @@ import { authenticateRequest, type AuthTokenEntry } from "./auth.js";
 export interface StatelessMcpHandlerOptions {
   client: GamigeApiClient;
   dazogeClient?: DazogeApiClient | null;
+  cache?: CacheStore | null;
   baseUrl?: string;
   dazogeBaseUrl?: string;
   serverName?: string;
@@ -186,8 +188,15 @@ export function createStatelessMcpHandler(
         });
       }
     } finally {
+      const flushes: Promise<void>[] = [];
       if (options.alertService) {
-        await options.alertService.flush(3_000);
+        flushes.push(options.alertService.flush(3_000));
+      }
+      if (options.cache?.flush) {
+        flushes.push(options.cache.flush(1_500));
+      }
+      if (flushes.length > 0) {
+        await Promise.allSettled(flushes);
       }
     }
   };

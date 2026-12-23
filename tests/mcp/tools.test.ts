@@ -193,13 +193,29 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       arguments: { product_id: "7541" },
     });
     const data1 = parseToolJson(res1);
+    expect(data1.unitPrice).toBe("25.90 ₾/1ლ");
+    expect("image" in (data1.product as Record<string, unknown>)).toBe(false);
+    expect("priceTrend" in (data1.product as Record<string, unknown>)).toBe(false);
     const stores1 = data1.stores as Array<Record<string, unknown>>;
-    expect(stores1[0]).toMatchObject({ store: "აგროჰაბი", price: 12.95, url: null });
+    expect(stores1[0]).toMatchObject({
+      store: "აგროჰაბი",
+      price: 12.95,
+      oldPrice: 21.95,
+      inStock: true,
+      unitPrice: "25.90 ₾/1ლ",
+      sources: ["gamige"],
+    });
+    expect("url" in stores1[0]!).toBe(false);
+    expect("tradeInPrice" in stores1[0]!).toBe(false);
     expect(stores1[1]).toMatchObject({
       store: "გუდვილი",
       price: 26.25,
       url: "https://goodwill.ge/ka/products/8419",
+      unitPrice: "52.50 ₾/1ლ",
     });
+    expect("oldPrice" in stores1[1]!).toBe(false);
+    expect("discountAmount" in stores1[1]!).toBe(false);
+    expect("discountPercent" in stores1[1]!).toBe(false);
 
     const res2 = await mcpClient.callTool({
       name: "compare_product_prices",
@@ -207,10 +223,13 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     });
     expect(res2.isError).not.toBe(true);
     const data2 = parseToolJson(res2);
-    expect((data2.stores as Array<Record<string, unknown>>)[0]?.url).toBeNull();
+    const store2 = (data2.stores as Array<Record<string, unknown>>)[0]!;
+    expect("url" in store2).toBe(false);
+    expect("priceSpread" in data2).toBe(false);
+    expect("priceConflicts" in data2).toBe(false);
   });
 
-  it("handles lookup_barcode (not found, found with nutrition + name fallback)", async () => {
+  it("handles lookup_barcode (not found, unified found payload with nutrition + name fallback, and compare failure fallback)", async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/api/search/barcode/0000")) {
@@ -220,8 +239,10 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
         return jsonResp({
           product: {
             id: "7541",
-            name: "BASSO Olive Oil",
+            name: "BASSO Olive Oil 500ml",
+            size: "500ml",
             prices: { Agrohub: 12.95, Carrefour: 19.95 },
+            oldPrices: { Agrohub: 21.95 },
             barcode: "8004123002752",
             slug: "basso-7541",
             storeType: "grocery",
@@ -232,19 +253,40 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
         return jsonResp({
           product: {
             id: "7541",
-            name: "BASSO Olive Oil",
+            name: "BASSO Olive Oil 500ml",
+            size: "500ml",
             prices: { Agrohub: 12.95, Carrefour: 19.95 },
+            oldPrices: { Agrohub: 21.95 },
             barcode: "8004123002752",
           },
           bestPrice: { store: "Agrohub", price: 12.95 },
           stores: [
-            { store: "Agrohub", price: 12.95, delta: 0, inStock: true, oldPrice: null },
-            { store: "Carrefour", price: 19.95, delta: 7, inStock: true, oldPrice: null },
+            { store: "Agrohub", price: 12.95, delta: 0, inStock: true, oldPrice: 21.95 },
+            { store: "Carrefour", price: 19.95, delta: 7, inStock: false, oldPrice: null },
           ],
         });
       }
       if (url.includes("/api/product/7541/urls")) {
-        return jsonResp({ urls: [] });
+        return jsonResp({
+          urls: [{ store: "Agrohub", url: "https://agrohub.ge/basso", price: 12.95 }],
+        });
+      }
+      if (url.includes("/api/search/barcode/4860000001111")) {
+        return jsonResp({
+          product: {
+            id: "8888",
+            name: "Fallback Milk 1L",
+            size: "1L",
+            prices: { SPAR: 4.5, Goodwill: 5.5 },
+            oldPrices: { SPAR: 6.0 },
+            barcode: "4860000001111",
+            slug: "fallback-milk",
+            storeType: "grocery",
+          },
+        });
+      }
+      if (url.includes("/api/compare/8888")) {
+        return new Response("Internal Error", { status: 500 });
       }
       if (url.includes("/api/analysis/product/8004123002752")) {
         return new Response("Not found", { status: 404 });
@@ -252,7 +294,7 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       if (url.includes("/api/analysis/by-name/")) {
         return jsonResp({
           found: true,
-          name: "BASSO Olive Oil",
+          name: "BASSO Olive Oil 500ml",
           nutrition: { calories: 824, fat: 91.6 },
           nutriscore: "b",
           yukaScore: 70,
@@ -269,6 +311,8 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     );
     expect(missing.found).toBe(false);
     expect(missing.product).toBeNull();
+    expect("comparison" in missing).toBe(false);
+    expect("nutrition" in missing).toBe(false);
 
     const found = parseToolJson(
       await mcpClient.callTool({
@@ -277,8 +321,48 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       }),
     );
     expect(found.found).toBe(true);
+    expect("comparison" in found).toBe(false);
+    expect("prices" in (found.product as Record<string, unknown>)).toBe(false);
+    expect(found.bestDiscount).toEqual({
+      store: "აგროჰაბი",
+      price: 12.95,
+      oldPrice: 21.95,
+      discountAmount: 9,
+      discountPercent: 41,
+    });
+    expect(found.unitPrice).toBe("25.90 ₾/1ლ");
+    const foundStores = found.stores as Array<Record<string, unknown>>;
+    expect(foundStores[0]).toMatchObject({
+      store: "აგროჰაბი",
+      price: 12.95,
+      inStock: true,
+      url: "https://agrohub.ge/basso",
+    });
+    expect(foundStores[1]).toMatchObject({
+      store: "კარფური",
+      price: 19.95,
+      inStock: false,
+    });
     expect((found.nutrition as Record<string, unknown>).found).toBe(true);
     expect((found.nutrition as Record<string, unknown>).source).toBe("name");
+
+    // Fallback when gamige compare fails: still returns unified payload from product.prices
+    const fallback = parseToolJson(
+      await mcpClient.callTool({
+        name: "lookup_barcode",
+        arguments: { barcode: "4860000001111" },
+      }),
+    );
+    expect(fallback.found).toBe(true);
+    expect("comparison" in fallback).toBe(false);
+    expect("nutrition" in fallback).toBe(false);
+    expect(fallback.bestPrice).toEqual({ store: "სპარი", price: 4.5 });
+    expect(fallback.bestDiscount).toMatchObject({ store: "სპარი", oldPrice: 6 });
+    expect((fallback.stores as Array<Record<string, unknown>>).map((s) => s.store)).toEqual([
+      "სპარი",
+      "გუდვილი",
+    ]);
+    expect(Array.isArray(fallback.warnings)).toBe(true);
   });
 
   it("handles get_top_discounts and get_categories", async () => {
@@ -289,10 +373,13 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
           results: [
             {
               id: "1",
-              name: "Olive Oil",
+              name: "Olive Oil 500ml",
+              size: "500ml",
               prices: { Agrohub: 12.95, Goodwill: 26.25 },
               oldPrices: { Agrohub: 21.95 },
               slug: "oil-1",
+              image: "https://example.com/oil.jpg",
+              priceTrend: "down",
             },
             {
               id: "2",
@@ -320,6 +407,21 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     expect(discounts.count).toBe(1);
     expect(discounts.source).toBe("gamige");
     expect(String(discounts.coverageNote)).toContain("gamige.com");
+    const firstDiscount = (discounts.results as Array<Record<string, unknown>>)[0]!;
+    expect("image" in firstDiscount).toBe(false);
+    expect("urls" in firstDiscount).toBe(false);
+    expect("priceTrend" in firstDiscount).toBe(false);
+    expect("highestPrice" in firstDiscount).toBe(false);
+    expect(firstDiscount.unitPrice).toBe("25.90 ₾/1ლ");
+    expect(firstDiscount.bestDiscount).toEqual({
+      store: "აგროჰაბი",
+      price: 12.95,
+      oldPrice: 21.95,
+      discountPercent: 41,
+    });
+    expect(firstDiscount.storeSpread).toEqual({ amount: 13.3, percent: 50.67 });
+    const firstDiscountPrices = firstDiscount.prices as Array<Record<string, unknown>>;
+    expect("oldPrice" in firstDiscountPrices[1]!).toBe(false);
 
     const cats = parseToolJson(
       await mcpClient.callTool({

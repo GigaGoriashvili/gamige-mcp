@@ -62,6 +62,7 @@ function main(): void {
   const app = createHttpApp({
     client,
     dazogeClient,
+    cache,
     getAuthTokens,
     alertService,
     baseUrl: config.gamigeBaseUrl,
