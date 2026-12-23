@@ -58,6 +58,10 @@ describe("dazoge-types helpers", () => {
       source: "dazoge",
       rawId: "sufta_saxli_12345",
     });
+    expect(parseCompositeProductId("8000v_6720")).toEqual({
+      source: "dazoge",
+      rawId: "8000v_6720",
+    });
     expect(parseCompositeProductId("7541")).toEqual({
       source: "gamige",
       rawId: "7541",

@@ -251,4 +251,91 @@ describe("unit-price", () => {
     expect(computeUnitPrice(0, parseProductQuantity({ size: "500გრ" }))).toBeNull();
     expect(computeUnitPrice(5, null)).toBeNull();
   });
+
+  it("overrides generic '1 ცალი' size with multi-piece counts from name while preserving valid constraints", () => {
+    const egg6 = parseProductQuantity({
+      size: "1 ცალი",
+      name: 'კვერცხი XL კატეგორია "დილა" 6ც',
+    });
+    expect(egg6).toMatchObject({ unit: "1pc", standardUnits: 6 });
+    expect(computeUnitPrice(4.15, egg6)).toEqual({
+      price: 0.69,
+      unit: "1pc",
+      label: "0.69 ₾/ც",
+    });
+
+    const egg10 = parseProductQuantity({
+      size: "1 ცალი",
+      name: 'კვერცხი "კუმისის ფერმერი" ქათმის /10ც/',
+    });
+    expect(egg10).toMatchObject({ unit: "1pc", standardUnits: 10 });
+    expect(computeUnitPrice(6.4, egg10)).toEqual({
+      price: 0.64,
+      unit: "1pc",
+      label: "0.64 ₾/ც",
+    });
+
+    // Multi-piece size must NOT be overwritten by "1 ცალი" in name
+    expect(
+      parseProductQuantity({
+        size: "10 ცალი",
+        name: "კვერცხი 1 ცალი",
+      }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 10 });
+
+    // Existing ERP multipack behavior preserved
+    expect(
+      parseProductQuantity({ size: "1 ცალი", name: "ოლდ-სპაისი 6x50მლ" }),
+    ).toMatchObject({
+      unit: "1L",
+      standardUnits: 0.05,
+    });
+  });
+
+  it("guards piece counts against ERP wholesale carton markers while keeping valid piece notations", () => {
+    expect(
+      parseProductQuantity({ size: "1 ცალი", name: "შოკოლადი *12ც" }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 1 });
+    expect(
+      parseProductQuantity({ size: "1 ცალი", name: "სახელი 1*24ც" }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 1 });
+    expect(
+      parseProductQuantity({ size: "1 ცალი", name: "სახელი (ყუთი=24ც)" }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 1 });
+    expect(
+      parseProductQuantity({ size: "1 ცალი", name: "სახელი (ტომარა=25ც)" }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 1 });
+
+    expect(parseProductQuantity({ name: "კვერცხი 10ც * 12" })).toMatchObject({
+      unit: "1pc",
+      standardUnits: 10,
+    });
+    expect(parseProductQuantity({ name: "პროდუქტი 12*1ც" })).toMatchObject({
+      unit: "1pc",
+      standardUnits: 1,
+    });
+    expect(parseProductQuantity({ name: "ხელსახოცი 30 ცალი" })).toMatchObject({
+      unit: "1pc",
+      standardUnits: 30,
+    });
+    expect(parseProductQuantity({ name: "ჩაი 25 პაკეტი" })).toMatchObject({
+      unit: "1pc",
+      standardUnits: 25,
+    });
+  });
+
+  it("does not parse grocery diaper sizes N6/N7 as tablets while keeping pharmacy and unspecified behavior", () => {
+    expect(
+      parseProductQuantity({ name: "საფენი პამპერსი N6", storeType: "grocery" }),
+    ).toBeNull();
+    expect(
+      parseProductQuantity({ name: "საფენი პამპერსი N7", storeType: "grocery" }),
+    ).toBeNull();
+    expect(
+      parseProductQuantity({ name: "იბუპროფენი 400მგ N20" }),
+    ).toMatchObject({ unit: "1tab", standardUnits: 20 });
+    expect(
+      parseProductQuantity({ name: "ასპირინი N4", storeType: "pharmacy" }),
+    ).toMatchObject({ unit: "1tab", standardUnits: 4 });
+  });
 });

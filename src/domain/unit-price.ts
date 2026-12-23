@@ -104,6 +104,23 @@ function isPrecededByNumberOrLetter(text: string, index: number): boolean {
   return /[0-9a-zA-Zა-ჰ.]/.test(ch);
 }
 
+function isPrecededByWholesalePieceMarker(
+  text: string,
+  index: number,
+  count: number,
+): boolean {
+  const prefix = text.slice(0, index);
+  // Ignore ERP carton suffixes like "*12ც" or "1*24ც", while keeping single-item "12*1ც".
+  if (count > 1 && /\*\s*$/.test(prefix)) {
+    return true;
+  }
+  // Ignore wholesale container markers like "(ყუთი=24ც)" or "(ტომარა=25ც)".
+  if (/(?:ყუთი|ყუთში|ტომარა|ტომარაში)\s*[=:]\s*$/i.test(prefix)) {
+    return true;
+  }
+  return false;
+}
+
 // Wholesale ERP asterisk carton notation (forward "16*130გ", "10*1კგ" or reversed "1*12 ლ")
 const ERP_CARTON_RE =
   /\d+(?:\.\d+)?\s*\*\s*\d+(?:\.\d+)?\s*(?:კგ|kg|გრ|გრამი|გრამ|გ|g|ლიტრი|ლიტრ|ლ\.?|l|მლ|ml)(?![ა-ჰa-zA-Z])/i;
@@ -235,13 +252,16 @@ function parseFromSingleText(
   }
 
   // 4b. N20 / №30 pharmacy pack notation
-  const isPharmacy = storeType?.trim().toLowerCase() === "pharmacy";
-  PACK_N_RE.lastIndex = 0;
-  for (const match of text.matchAll(PACK_N_RE)) {
-    const count = toNumber(match[1]!);
-    if (count >= 6 || isPharmacy) {
-      const parsed = countToParsed(count, "1tab", match[0].trim());
-      if (parsed) return parsed;
+  const normalizedStoreType = storeType?.trim().toLowerCase() || "";
+  const isPharmacy = normalizedStoreType === "pharmacy";
+  if (isPharmacy || !normalizedStoreType) {
+    PACK_N_RE.lastIndex = 0;
+    for (const match of text.matchAll(PACK_N_RE)) {
+      const count = toNumber(match[1]!);
+      if (isPharmacy || count >= 6) {
+        const parsed = countToParsed(count, "1tab", match[0].trim());
+        if (parsed) return parsed;
+      }
     }
   }
 
@@ -251,6 +271,7 @@ function parseFromSingleText(
     const idx = match.index ?? 0;
     if (isPrecededByNumberOrLetter(text, idx)) continue;
     const count = toNumber(match[1]!);
+    if (isPrecededByWholesalePieceMarker(text, idx, count)) continue;
     const parsed = countToParsed(count, "1pc", match[0]);
     if (parsed) return parsed;
   }
@@ -291,7 +312,12 @@ export function parseProductQuantity(input: {
       input.storeType,
       !isSinglePieceSize,
     );
-    if (fromName && (!fromSize || fromName.unit !== "1pc")) {
+    if (
+      fromName &&
+      (!fromSize ||
+        fromName.unit !== "1pc" ||
+        (isSinglePieceSize && fromName.standardUnits > 1))
+    ) {
       return fromName;
     }
   }

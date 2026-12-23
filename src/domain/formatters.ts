@@ -77,11 +77,14 @@ export function formatProduct(
   const byStore = new Map<string, { price: number; oldPrice: number | null }>();
 
   for (const [rawStore, rawPrice] of Object.entries(product.prices ?? {})) {
-    if (typeof rawPrice !== "number" || !Number.isFinite(rawPrice)) {
+    if (typeof rawPrice !== "number" || !Number.isFinite(rawPrice) || rawPrice <= 0) {
       continue;
     }
     const store = canonicalizeStoreName(rawStore);
     const price = roundMoney(rawPrice);
+    if (price <= 0) {
+      continue;
+    }
     const oldRaw = product.oldPrices?.[rawStore];
     const oldPrice =
       typeof oldRaw === "number" && Number.isFinite(oldRaw) && oldRaw > price
@@ -258,11 +261,21 @@ export function formatCompareResult(
     canonicalUrlMap.set(canonicalizeStoreName(entry.store), entry);
   }
 
-  const sortedRaw = [...(compare.stores ?? [])].sort(
-    (a, b) =>
-      a.price - b.price ||
-      canonicalizeStoreName(a.store).localeCompare(canonicalizeStoreName(b.store), "ka"),
-  );
+  const rawStores = compare.stores ?? [];
+  const sortedRaw = rawStores
+    .filter(
+      (entry) =>
+        typeof entry.price === "number" &&
+        Number.isFinite(entry.price) &&
+        entry.price > 0 &&
+        roundMoney(entry.price) > 0,
+    )
+    .sort(
+      (a, b) =>
+        a.price - b.price ||
+        canonicalizeStoreName(a.store).localeCompare(canonicalizeStoreName(b.store), "ka"),
+    );
+  const droppedInvalidStores = sortedRaw.length < rawStores.length;
 
   const minPrice = sortedRaw[0]?.price;
   const quantity = parseProductQuantity({
@@ -282,10 +295,12 @@ export function formatCompareResult(
       canonicalUrlMap.get(canonicalStore);
 
     const delta =
-      typeof entry.delta === "number" && Number.isFinite(entry.delta)
+      !droppedInvalidStores &&
+      typeof entry.delta === "number" &&
+      Number.isFinite(entry.delta)
         ? roundMoney(entry.delta)
         : minPrice !== undefined
-          ? roundMoney(price - minPrice)
+          ? roundMoney(price - roundMoney(minPrice))
           : 0;
 
     return {
@@ -310,10 +325,17 @@ export function formatCompareResult(
   const firstStore = stores[0];
   const lastStore = stores[stores.length - 1];
 
-  const bestPrice = compare.bestPrice
+  const hasValidUpstreamBestPrice =
+    compare.bestPrice !== null &&
+    compare.bestPrice !== undefined &&
+    typeof compare.bestPrice.price === "number" &&
+    Number.isFinite(compare.bestPrice.price) &&
+    roundMoney(compare.bestPrice.price) > 0;
+
+  const bestPrice = hasValidUpstreamBestPrice
     ? {
-        store: canonicalizeStoreName(compare.bestPrice.store),
-        price: roundMoney(compare.bestPrice.price),
+        store: canonicalizeStoreName(compare.bestPrice!.store),
+        price: roundMoney(compare.bestPrice!.price),
       }
     : firstStore
       ? { store: firstStore.store, price: firstStore.price }

@@ -88,13 +88,18 @@ export function makeDazogeCompositeId(rawId: string): string {
     : `${DAZOGE_ID_PREFIX}${trimmed}`;
 }
 
+const EXTRA_DAZOGE_SYNTHETIC_PREFIXES: ReadonlySet<string> = new Set(["8000v"]);
+
 function looksLikeDazogeSyntheticId(id: string): boolean {
   const underscoreIdx = id.indexOf("_");
   if (underscoreIdx <= 0) {
     return false;
   }
   const prefix = id.slice(0, underscoreIdx).toLowerCase();
-  if (DAZOGE_SLUG_SET.has(prefix)) {
+  if (
+    DAZOGE_SLUG_SET.has(prefix) ||
+    EXTRA_DAZOGE_SYNTHETIC_PREFIXES.has(prefix)
+  ) {
     return true;
   }
   // Handle multi-word slugs like ori_nabiji_1234 or sufta_saxli_5678

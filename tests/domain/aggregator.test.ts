@@ -1489,4 +1489,571 @@ describe("PriceAggregatorService", () => {
 
     expect(collapsed.map((item) => item.id)).toEqual(["ean-1", "ean-2"]);
   });
+
+  it("ignores zero and negative price offers in mergeStorePrices and dazoge search items", async () => {
+    const merged = mergeStorePrices(
+      [
+        {
+          store: "Carrefour",
+          price: 0,
+          oldPrice: null,
+          inStock: true,
+          url: null,
+          tradeInPrice: null,
+        },
+        {
+          store: "SPAR",
+          price: 3.5,
+          oldPrice: null,
+          inStock: true,
+          url: null,
+          tradeInPrice: null,
+        },
+      ],
+      [
+        {
+          store: "ლიბრე",
+          price: -1.5,
+          oldPrice: null,
+          inStock: true,
+          url: null,
+          tradeInPrice: null,
+        },
+        {
+          store: "ნიკორა",
+          price: 3.9,
+          oldPrice: null,
+          inStock: true,
+          url: null,
+          tradeInPrice: null,
+        },
+      ],
+    );
+    expect(merged.bestPrice).toEqual({ store: "სპარი", price: 3.5 });
+    expect(merged.stores.map((s) => s.store)).toEqual(["სპარი", "ნიკორა"]);
+
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ results: [], total: 0, page: 1, limit: 200 }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        q: "რძე",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "რძე უფასო 1ლ",
+            price: 0,
+            volume: "1 ლ",
+            store: { name: "ლიბრე" },
+            href: "/product/libre_zero/milk",
+          },
+          {
+            name: "რძე ნამდვილი 1ლ",
+            price: 390,
+            volume: "1 ლ",
+            store: { name: "ლიბრე" },
+            href: "/product/libre_ok/milk",
+          },
+        ],
+      }),
+    );
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "რძე",
+      storeType: "grocery",
+      sort: "price_asc",
+    });
+    expect(res.results.map((r) => r.id)).toEqual(["dazoge:libre_ok"]);
+  });
+
+  it("post-filters store strictly, narrows multi-store offers, preserves allStores semantics, and matches unmatched stores case-insensitively", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const store = url.searchParams.get("store");
+      if (store === "Nikora") {
+        return jsonResp({
+          results: [
+            {
+              id: "leak-zgapari",
+              name: "წიწიბურა ზღაპარის 1კგ",
+              prices: { Zgapari: 2.0 },
+              slug: "leak",
+              storeType: "grocery",
+            },
+            {
+              id: "multi-heavy",
+              name: "წიწიბურა 2კგ",
+              // Nikora 8.00 (4.00/kg), 2 Nabiji 3.00 (1.50/kg)
+              prices: { Nikora: 8.0, "2 Nabiji": 3.0 },
+              oldPrices: { "2 Nabiji": 6.0 },
+              slug: "multi-heavy",
+              storeType: "grocery",
+            },
+            {
+              id: "multi-cheaper-at-nikora",
+              name: "წიწიბურა 1კგ",
+              // Nikora 3.50 (3.50/kg), 2 Nabiji 5.00 (5.00/kg)
+              prices: { Nikora: 3.5, "2 Nabiji": 5.0 },
+              oldPrices: { Nikora: 4.5 },
+              slug: "multi-cheaper",
+              storeType: "grocery",
+            },
+            {
+              id: "nikora-only",
+              name: "წიწიბურა 500გ",
+              // Nikora 3.00 (6.00/kg)
+              prices: { Nikora: 3.0 },
+              slug: "nikora-only",
+              storeType: "grocery",
+            },
+          ],
+          total: 4,
+          page: 1,
+          limit: 200,
+        });
+      }
+      if (store === "zoommer") {
+        return jsonResp({
+          results: [
+            {
+              id: "phone-1",
+              name: "Pixel Phone",
+              prices: { Zoommer: 1999, Alta: 2099 },
+              slug: "pixel-1",
+              storeType: "electronics",
+            },
+          ],
+          total: 1,
+          page: 1,
+          limit: 200,
+        });
+      }
+      return jsonResp({ results: [], total: 0, page: 1, limit: 200 });
+    });
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "წიწიბურა", page: 1, hasMore: false, items: [] }),
+    );
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+
+    const res = await agg.searchProducts({
+      q: "წიწიბურა",
+      store: "ნიკორა",
+      sort: "unit_price_asc",
+    });
+
+    // Leaked ზღაპარი-only product dropped; sorted strictly by Nikora's unit price:
+    // multi-cheaper-at-nikora (3.50/kg), multi-heavy (4.00/kg), nikora-only (6.00/kg)
+    expect(res.results.map((r) => r.id)).toEqual([
+      "multi-cheaper-at-nikora",
+      "multi-heavy",
+      "nikora-only",
+    ]);
+    const heavy = res.results[1]!;
+    expect(heavy.prices).toHaveLength(1);
+    expect(heavy.prices[0]).toMatchObject({
+      store: "ნიკორა",
+      price: 8.0,
+      deltaFromCheapest: 0,
+    });
+    expect(heavy.cheapestStore).toEqual({ store: "ნიკორა", price: 8.0 });
+    expect(heavy.highestPrice).toEqual({ store: "ნიკორა", price: 8.0 });
+    expect(heavy.storeSpread).toBeNull();
+    expect(heavy.bestDiscount).toBeNull(); // 2 Nabiji discount stripped
+    expect(heavy.unitPrice).toEqual({
+      price: 0.4,
+      unit: "100g",
+      label: "0.40 ₾/100გრ",
+    });
+    expect(res.results[0]?.bestDiscount).toMatchObject({
+      store: "ნიკორა",
+      price: 3.5,
+      oldPrice: 4.5,
+    });
+    expect(res.cheapestByStore.map((e) => e.store)).toEqual(["ნიკორა"]);
+    expect(res.cheapestByStore[0]?.id).toBe("multi-cheaper-at-nikora");
+
+    // Combining store + allStores evaluates allStores before narrowing
+    const allStoresRes = await agg.searchProducts({
+      q: "წიწიბურა",
+      store: "ნიკორა",
+      allStores: true,
+      sort: "unit_price_asc",
+    });
+    expect(allStoresRes.results.map((r) => r.id)).toEqual([
+      "multi-cheaper-at-nikora",
+      "multi-heavy",
+    ]);
+
+    // Unmatched gamige-only store matches case-insensitively ("zoommer" vs "Zoommer")
+    const zoommerRes = await agg.searchProducts({
+      q: "pixel",
+      store: "zoommer",
+    });
+    expect(zoommerRes.results).toHaveLength(1);
+    expect(zoommerRes.results[0]?.prices.map((p) => p.store)).toEqual(["Zoommer"]);
+  });
+
+  it("merges multi-store dazoge offers sharing a barcode across page 1 and supplement (standalone and gamige-merged) and keeps lowest duplicate price", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "g-merged",
+            name: "წიწიბურა ბარკოდით 1კგ",
+            barcode: "4860051003018",
+            prices: { "2 Nabiji": 4.9 },
+            slug: "merged-buckwheat",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const store = url.searchParams.get("store");
+      if (store === "libre") {
+        return jsonResp({
+          q: "წიწიბურა",
+          page: 1,
+          hasMore: false,
+          items: [
+            {
+              name: "წიწიბურა ბარკოდით 1კგ",
+              price: 390,
+              storeCount: 4,
+              store: { name: "ლიბრე" },
+              href: "/product/4860051003018/merged",
+            },
+            {
+              name: "წიწიბურა სოლო 1კგ",
+              price: 299,
+              storeCount: 5,
+              store: { name: "ლიბრე" },
+              href: "/product/4860000009999/solo",
+            },
+            // Same barcode & store as page 1, strictly lower price -> must win
+            {
+              name: "წიწიბურა სოლო 1კგ",
+              price: 279,
+              storeCount: 5,
+              store: { name: "ლიბრე" },
+              href: "/product/4860000009999/solo",
+            },
+          ],
+        });
+      }
+      if (store) {
+        return jsonResp({ q: "წიწიბურა", page: 1, hasMore: false, items: [] });
+      }
+      const page = Number(url.searchParams.get("page") ?? "1");
+      if (page === 1) {
+        return jsonResp({
+          q: "წიწიბურა",
+          page: 1,
+          hasMore: true,
+          items: [
+            {
+              name: "წიწიბურა ბარკოდით 1კგ",
+              price: 450,
+              storeCount: 3,
+              store: { name: "კარფური" },
+              href: "/product/4860051003018/merged",
+            },
+            {
+              name: "წიწიბურა სოლო 1კგ",
+              price: 350,
+              storeCount: 2,
+              store: { name: "კარფური" },
+              href: "/product/4860000009999/solo",
+            },
+          ],
+        });
+      }
+      return jsonResp({ q: "წიწიბურა", page, hasMore: false, items: [] });
+    });
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "წიწიბურა",
+      storeType: "grocery",
+      sort: "price_asc",
+    });
+
+    const mergedItem = res.results.find((r) => r.id === "g-merged")!;
+    expect(mergedItem.prices.map((p) => p.store)).toEqual([
+      "ლიბრე",
+      "კარფური",
+      "ორი ნაბიჯი",
+    ]);
+    expect(mergedItem.cheapestStore).toEqual({ store: "ლიბრე", price: 3.9 });
+    expect(mergedItem.storeCount).toBe(4);
+
+    const soloItem = res.results.find((r) => r.id === "dazoge:4860000009999")!;
+    expect(soloItem.prices.map((p) => [p.store, p.price])).toEqual([
+      ["ლიბრე", 2.79],
+      ["კარფური", 3.5],
+    ]);
+    expect(soloItem.cheapestStore).toEqual({ store: "ლიბრე", price: 2.79 });
+    expect(soloItem.highestPrice).toEqual({ store: "კარფური", price: 3.5 });
+    expect(soloItem.storeSpread).toEqual({ amount: 0.71, percent: 20.29 });
+    expect(soloItem.storeCount).toBe(5);
+  });
+
+  it("evaluates batch1 hasMore from highest page, stops fallback pages 6..8, and still runs grocery supplement when page1HadMore is true", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ results: [], total: 0, page: 1, limit: 200 }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const store = url.searchParams.get("store");
+      if (store === "libre") {
+        return jsonResp({
+          q: "წიწიბურა",
+          page: 1,
+          hasMore: false,
+          items: [
+            {
+              name: "წიწიბურა ლიბრე 1კგ",
+              price: 310,
+              store: { name: "ლიბრე" },
+              href: "/product/libre_1/b",
+            },
+          ],
+        });
+      }
+      if (store) {
+        return jsonResp({ q: "წიწიბურა", page: 1, hasMore: false, items: [] });
+      }
+      const page = Number(url.searchParams.get("page") ?? "1");
+      if (page === 1 || page === 2) {
+        return jsonResp({
+          q: "წიწიბურა",
+          page,
+          hasMore: true,
+          items: [
+            {
+              name: `წიწიბურა ${page} 1კგ`,
+              price: 500 + page,
+              store: { name: "ნიკორა" },
+              href: `/product/nikora_p${page}/b`,
+            },
+          ],
+        });
+      }
+      if (page === 3) {
+        return jsonResp({
+          q: "წიწიბურა",
+          page,
+          hasMore: true,
+          items: [
+            {
+              name: "წიწიბურა 3 1კგ",
+              price: 503,
+              store: { name: "სპარი" },
+              href: "/product/spar_p3/b",
+            },
+          ],
+        });
+      }
+      if (page === 4) {
+        return jsonResp({ q: "წიწიბურა", page, hasMore: false, items: [] });
+      }
+      return jsonResp({ q: "წიწიბურა", page, hasMore: false, items: [] });
+    });
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "წიწიბურა",
+      storeType: "grocery",
+      sort: "price_asc",
+    });
+
+    const requestedPages = dazogeFetch.mock.calls
+      .filter((call) => !new URL(String(call[0])).searchParams.get("store"))
+      .map((call) => Number(new URL(String(call[0])).searchParams.get("page") ?? "1"));
+    expect(requestedPages).toEqual([1, 2, 3, 4, 5]);
+    expect(requestedPages).not.toContain(6);
+    expect(res.pagination.hasMore).toBe(false);
+
+    const calledStores = dazogeFetch.mock.calls
+      .map((call) => new URL(String(call[0])).searchParams.get("store"))
+      .filter((s): s is string => Boolean(s));
+    expect(calledStores).toContain("libre");
+    expect(calledStores).not.toContain("sufta_saxli");
+    expect(res.results.some((r) => r.id === "dazoge:libre_1")).toBe(true);
+  });
+
+  it("triggers grocery supplement when gamige has >= 3 chains and dazoge hasMore=false, but skips it for narrow 1-2 store queries", async () => {
+    const broadGamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "g1",
+            name: "წიწიბურა 1კგ",
+            prices: { Carrefour: 4.5, "2 Nabiji": 4.2, SPAR: 4.8 },
+            slug: "g1",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("store") === "nikora") {
+        return jsonResp({
+          q: "წიწიბურა",
+          page: 1,
+          hasMore: false,
+          items: [
+            {
+              name: "წიწიბურა ნიკორა 1კგ",
+              price: 350,
+              store: { name: "ნიკორა" },
+              href: "/product/nikora_1/b",
+            },
+          ],
+        });
+      }
+      if (url.searchParams.get("store")) {
+        return jsonResp({ q: "წიწიბურა", page: 1, hasMore: false, items: [] });
+      }
+      return jsonResp({
+        q: "წიწიბურა",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "წიწიბურა კარფური 1კგ",
+            price: 440,
+            store: { name: "კარფური" },
+            href: "/product/carrefour_1/b",
+          },
+        ],
+      });
+    });
+
+    const broadAgg = createAggregator(broadGamigeFetch, dazogeFetch);
+    const broadRes = await broadAgg.searchProducts({
+      q: "წიწიბურა",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+    expect(dazogeFetch.mock.calls.length).toBeGreaterThan(1);
+    expect(broadRes.results.some((r) => r.id === "dazoge:nikora_1")).toBe(true);
+
+    // Narrow 1-2 store query with non-empty dazoge & hasMore=false -> no supplement
+    const narrowGamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "n1",
+            name: "იშვიათი სოუსი 250მლ",
+            prices: { Goodwill: 9.9 },
+            slug: "n1",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const narrowDazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        q: "იშვიათი სოუსი",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "იშვიათი სოუსი 250მლ",
+            price: 950,
+            store: { name: "გუდვილი" },
+            href: "/product/goodwill_1/sauce",
+          },
+        ],
+      }),
+    );
+    const narrowAgg = createAggregator(narrowGamigeFetch, narrowDazogeFetch);
+    await narrowAgg.searchProducts({
+      q: "იშვიათი სოუსი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+    expect(narrowDazogeFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("supplements alcohol searches with missing 8000vintages even when dazoge hasMore=false", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>();
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const store = url.searchParams.get("store");
+      if (store === "8000vintages") {
+        return jsonResp({
+          q: "ღვინო",
+          page: 1,
+          hasMore: false,
+          items: [
+            {
+              name: "ღვინო საფერავი 750მლ",
+              price: 1850,
+              volume: "750 მლ",
+              store: { name: "8000 მოსავალი" },
+              href: "/product/8000v_6720/saperavi",
+            },
+          ],
+        });
+      }
+      return jsonResp({
+        q: "ღვინო",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "ღვინო რქაწითელი 750მლ",
+            price: 2100,
+            volume: "750 მლ",
+            store: { name: "ალკორიუმი" },
+            href: "/product/alcorium_100/rkatsiteli",
+          },
+          {
+            name: "ღვინო ქინძმარაული 750მლ",
+            price: 2400,
+            volume: "750 მლ",
+            store: { name: "ალკორიუმი" },
+            href: "/product/alcorium_101/kindzmarauli",
+          },
+        ],
+      });
+    });
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "ღვინო",
+      storeType: "alcohol",
+      sort: "price_asc",
+    });
+
+    expect(gamigeFetch).not.toHaveBeenCalled();
+    const calledStores = dazogeFetch.mock.calls
+      .map((call) => new URL(String(call[0])).searchParams.get("store"))
+      .filter((s): s is string => Boolean(s));
+    expect(calledStores).toEqual(["8000vintages"]); // alcorium already has 2 hits
+    expect(res.results.map((r) => r.id)).toEqual([
+      "dazoge:8000v_6720",
+      "dazoge:alcorium_100",
+      "dazoge:alcorium_101",
+    ]);
+    expect(res.results[0]?.cheapestStore).toEqual({
+      store: "8000 მოსავალი",
+      price: 18.5,
+    });
+  });
 });

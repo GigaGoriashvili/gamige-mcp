@@ -20,6 +20,13 @@ export interface DynamicAuthTokenProviderOptions {
   now?: () => number;
 }
 
+export class AuthBackendUnavailableError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "AuthBackendUnavailableError";
+  }
+}
+
 export const DEFAULT_REDIS_TOKENS_KEY = "mcp:auth:tokens";
 export const DEFAULT_AUTH_CACHE_TTL_MS = 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 4_000;
@@ -178,15 +185,23 @@ export function createDynamicAuthTokenProvider(
       return mergeTokenEntries(envEntries, fresh);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
+      const isColdStartNoEnv =
+        cachedRedisEntries === null && envEntries.length === 0;
       console.warn(
         `[auth-redis] failed to refresh tokens from Upstash Redis: ${msg}`,
       );
       options.alertService?.notify({
         dedupeKey: "redis-auth:refresh_failed",
-        severity: "warning",
+        severity: isColdStartNoEnv ? "critical" : "warning",
         source: "redis-auth",
         title: "Failed to refresh auth tokens from Upstash Redis",
-        message: `Dynamic token refresh failed; serving ${cachedRedisEntries !== null ? "stale cached Redis tokens + env fallback" : "env fallback tokens"}.`,
+        message: `Dynamic token refresh failed; ${
+          cachedRedisEntries !== null
+            ? "serving stale cached Redis tokens + env fallback."
+            : envEntries.length > 0
+              ? "serving env fallback tokens."
+              : "failing closed (no cached Redis or env fallback tokens available)."
+        }`,
         details: { error: msg },
       });
       if (cachedRedisEntries !== null) {
@@ -194,7 +209,13 @@ export function createDynamicAuthTokenProvider(
         expiresAt = currentTime + Math.min(cacheTtlMs, 10_000);
         return mergeTokenEntries(envEntries, cachedRedisEntries);
       }
-      return envEntries;
+      if (envEntries.length > 0) {
+        return envEntries;
+      }
+      throw new AuthBackendUnavailableError(
+        `Failed to load auth tokens from Upstash Redis on cold start: ${msg}`,
+        { cause: error },
+      );
     }
   };
 }

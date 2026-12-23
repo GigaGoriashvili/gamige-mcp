@@ -288,4 +288,49 @@ describe("formatters", () => {
     expect("storeSpread" in compact).toBe(false);
     expect("highestPrice" in compact).toBe(false);
   });
+
+  it("drops zero and negative prices in formatProduct and formatCompareResult", () => {
+    const product = formatProduct(
+      {
+        id: "p-zero",
+        name: "Milk 1L",
+        size: "1ლ",
+        prices: { Carrefour: 0, Goodwill: -2.5, SPAR: 4.5, Agrohub: 5.5 },
+        slug: "milk-zero",
+        storeType: "grocery",
+      },
+      "https://gamige.com",
+    );
+    expect(product.cheapestStore).toEqual({ store: "სპარი", price: 4.5 });
+    expect(product.highestPrice).toEqual({ store: "აგროჰაბი", price: 5.5 });
+    expect(product.prices.map((p) => p.store)).toEqual(["სპარი", "აგროჰაბი"]);
+    expect(product.prices[0]?.deltaFromCheapest).toBe(0);
+    expect(product.prices[1]?.deltaFromCheapest).toBe(1);
+
+    const compared = formatCompareResult(
+      {
+        product: {
+          id: "p-zero",
+          name: "Milk 1L",
+          size: "1ლ",
+          prices: { Carrefour: 0, SPAR: 4.5, Agrohub: 5.5 },
+          storeType: "grocery",
+        },
+        bestPrice: { store: "Carrefour", price: 0 },
+        stores: [
+          { store: "Carrefour", price: 0, delta: 0, inStock: true, oldPrice: null },
+          { store: "Goodwill", price: -1, delta: -1, inStock: true, oldPrice: null },
+          { store: "SPAR", price: 4.5, delta: 4.5, inStock: true, oldPrice: null },
+          { store: "Agrohub", price: 5.5, delta: 5.5, inStock: true, oldPrice: null },
+        ],
+      },
+      [],
+      "https://gamige.com",
+    );
+    expect(compared.bestPrice).toEqual({ store: "სპარი", price: 4.5 });
+    expect(compared.stores.map((s) => ({ store: s.store, price: s.price, delta: s.delta }))).toEqual([
+      { store: "სპარი", price: 4.5, delta: 0 },
+      { store: "აგროჰაბი", price: 5.5, delta: 1 },
+    ]);
+  });
 });

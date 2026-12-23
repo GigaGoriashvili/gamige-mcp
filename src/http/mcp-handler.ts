@@ -63,7 +63,19 @@ export function createStatelessMcpHandler(
       return;
     }
 
-    const entries = options.getAuthTokens ? await options.getAuthTokens() : [];
+    let entries: readonly AuthTokenEntry[];
+    try {
+      entries = options.getAuthTokens ? await options.getAuthTokens() : [];
+    } catch {
+      console.warn(`[mcp] method=${method} auth=backend_unavailable`);
+      if (options.alertService) {
+        await options.alertService.flush(3_000);
+      }
+      sendJson(res, 503, {
+        error: "Authentication service temporarily unavailable",
+      });
+      return;
+    }
     const auth = authenticateRequest(
       {
         headers: req.headers,

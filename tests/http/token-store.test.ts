@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { resolveAuthTokenEntries } from "../../src/http/auth.js";
 import {
+  AuthBackendUnavailableError,
   createDynamicAuthTokenProvider,
   fetchRedisAuthTokens,
   resolveUpstashRedisConfig,
 } from "../../src/http/token-store.js";
+import { AlertService } from "../../src/monitoring/alerts.js";
 
 function jsonResp(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -126,5 +128,110 @@ describe("token-store (Upstash Redis)", () => {
 
     const tokens = await getTokens();
     expect(tokens.map((e) => e.name)).toEqual(["giga"]);
+  });
+
+  it("throws AuthBackendUnavailableError on cold-start Redis failure when env tokens are empty", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const alertService = new AlertService({ config: null });
+    const notifySpy = vi.spyOn(alertService, "notify");
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response("Unavailable", { status: 503 }));
+
+    const getTokens = createDynamicAuthTokenProvider({
+      redis: { url: "https://r.upstash.io", token: "sec" },
+      alertService,
+      getEnvTokens: () => [],
+      fetchFn: fetchMock,
+    });
+
+    await expect(getTokens()).rejects.toBeInstanceOf(AuthBackendUnavailableError);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(notifySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: "redis-auth:refresh_failed",
+        severity: "critical",
+        source: "redis-auth",
+      }),
+    );
+
+    warnSpy.mockRestore();
+  });
+
+  it("falls back to non-empty env tokens on cold-start Redis failure without throwing", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const alertService = new AlertService({ config: null });
+    const notifySpy = vi.spyOn(alertService, "notify");
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new Error("network timeout"));
+
+    const envEntries = resolveAuthTokenEntries({ authTokensRaw: "admin:tok-env" });
+    const getTokens = createDynamicAuthTokenProvider({
+      redis: { url: "https://r.upstash.io", token: "sec" },
+      alertService,
+      getEnvTokens: () => envEntries,
+      fetchFn: fetchMock,
+    });
+
+    const tokens = await getTokens();
+    expect(tokens.map((e) => `${e.name}:${e.tokenBuffer.toString()}`)).toEqual([
+      "admin:tok-env",
+    ]);
+    expect(notifySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dedupeKey: "redis-auth:refresh_failed",
+        severity: "warning",
+        source: "redis-auth",
+      }),
+    );
+
+    warnSpy.mockRestore();
+  });
+
+  it("serves stale cached Redis tokens after warm load even when env tokens are empty", async () => {
+    let now = 1_000;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResp({ result: ["friend", "tok-redis-1"] }))
+      .mockResolvedValueOnce(new Response("Upstream error", { status: 500 }));
+
+    const getTokens = createDynamicAuthTokenProvider({
+      redis: { url: "https://r.upstash.io", token: "sec" },
+      cacheTtlMs: 60_000,
+      getEnvTokens: () => [],
+      fetchFn: fetchMock,
+      now: () => now,
+    });
+
+    const first = await getTokens();
+    expect(first.map((e) => `${e.name}:${e.tokenBuffer.toString()}`)).toEqual([
+      "friend:tok-redis-1",
+    ]);
+
+    now += 70_000;
+    const stale = await getTokens();
+    expect(stale.map((e) => `${e.name}:${e.tokenBuffer.toString()}`)).toEqual([
+      "friend:tok-redis-1",
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+
+    warnSpy.mockRestore();
+  });
+
+  it("returns empty array when Redis succeeds with an empty hash and env tokens are empty", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(jsonResp({ result: [] }));
+
+    const getTokens = createDynamicAuthTokenProvider({
+      redis: { url: "https://r.upstash.io", token: "sec" },
+      getEnvTokens: () => [],
+      fetchFn: fetchMock,
+    });
+
+    await expect(getTokens()).resolves.toEqual([]);
   });
 });
