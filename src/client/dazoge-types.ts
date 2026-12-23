@@ -42,6 +42,7 @@ export interface DazogeSearchParams {
   q: string;
   page?: number;
   store?: string;
+  retryOnEmpty?: boolean;
 }
 
 export const DAZOGE_ID_PREFIX = "dazoge:";

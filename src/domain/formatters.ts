@@ -8,7 +8,11 @@ import type {
   GamigeRawAnalysisResponse,
 } from "../client/types.js";
 import { canonicalizeStoreName } from "./store-registry.js";
-import { computeUnitPrice, parseProductQuantity } from "./unit-price.js";
+import {
+  computeUnitPrice,
+  isSuspectedWholesalePerKgPricing,
+  parseProductQuantity,
+} from "./unit-price.js";
 import type {
   AggregatedBarcodeResult,
   BestDiscount,
@@ -117,6 +121,7 @@ export function formatProduct(
   const minPrice = cheapestEntry ? cheapestEntry[1].price : null;
 
   let bestDiscount: BestDiscount | null = null;
+  const unitContext = { name: product.name, size: product.size };
   const quantity = parseProductQuantity({
     size: product.size,
     name: product.name,
@@ -150,7 +155,7 @@ export function formatProduct(
       discountAmount: discount.discountAmount,
       discountPercent: discount.discountPercent,
       deltaFromCheapest: minPrice !== null ? roundMoney(price - minPrice) : 0,
-      unitPrice: computeUnitPrice(price, quantity),
+      unitPrice: computeUnitPrice(price, quantity, unitContext),
       sources: ["gamige"],
     };
   });
@@ -168,6 +173,13 @@ export function formatProduct(
   }
 
   const gamigeUrl = buildGamigeProductUrl(baseUrl, product);
+  const pricePerKgSuspected = cheapestEntry
+    ? isSuspectedWholesalePerKgPricing({
+        ...unitContext,
+        price: cheapestEntry[1].price,
+        quantity,
+      })
+    : false;
 
   return {
     id: String(product.id),
@@ -188,11 +200,12 @@ export function formatProduct(
       ? { store: highestEntry[0], price: highestEntry[1].price }
       : null,
     unitPrice: cheapestEntry
-      ? computeUnitPrice(cheapestEntry[1].price, quantity)
+      ? computeUnitPrice(cheapestEntry[1].price, quantity, unitContext)
       : null,
     storeSpread,
     bestDiscount,
     prices,
+    ...(pricePerKgSuspected ? { pricePerKgSuspected: true } : {}),
   };
 }
 
@@ -233,6 +246,9 @@ export function formatCompactSearchProduct(
   }
   if (product.unitPrice) {
     compact.unitPrice = product.unitPrice.label;
+  }
+  if (product.pricePerKgSuspected) {
+    compact.pricePerKgSuspected = true;
   }
   if (product.bestDiscount) {
     compact.bestDiscount = {
@@ -567,6 +583,10 @@ export function formatCompareResult(
   const activePool = inStockEntries.length > 0 ? inStockEntries : sortedEntries;
   const minPrice = activePool[0]?.price;
 
+  const unitContext = {
+    name: compare.product.name,
+    size: compare.product.size,
+  };
   const quantity = parseProductQuantity({
     size: compare.product.size,
     name: compare.product.name,
@@ -584,7 +604,7 @@ export function formatCompareResult(
       discountAmount: discount.discountAmount,
       discountPercent: discount.discountPercent,
       delta,
-      unitPrice: computeUnitPrice(entry.price, quantity),
+      unitPrice: computeUnitPrice(entry.price, quantity, unitContext),
       inStock: entry.inStock,
       url: entry.url,
       tradeInPrice: entry.tradeInPrice,
@@ -647,7 +667,9 @@ export function formatCompareResult(
     },
     currency: "GEL",
     bestPrice,
-    unitPrice: bestPrice ? computeUnitPrice(bestPrice.price, quantity) : null,
+    unitPrice: bestPrice
+      ? computeUnitPrice(bestPrice.price, quantity, unitContext)
+      : null,
     priceSpread,
     priceConflicts: [],
     stores,
@@ -845,6 +867,7 @@ export function formatMobileTariffs(
     validityDays?: number;
     maxPrice?: number;
   } = {},
+  options: { now?: () => number; staleThresholdDays?: number } = {},
 ): FormattedMobileTariffsResult {
   const operatorQuery = filters.operator?.trim().toLowerCase();
   const categoryQuery = filters.category?.trim().toLowerCase();
@@ -895,8 +918,25 @@ export function formatMobileTariffs(
     });
   }
 
+  const generatedFor = response.generated_for?.trim()
+    ? response.generated_for.trim()
+    : null;
+  let staleWarning: string | undefined;
+  if (generatedFor !== null) {
+    const parsedMs = Date.parse(generatedFor);
+    if (Number.isFinite(parsedMs)) {
+      const nowFn = options.now ?? (() => Date.now());
+      const staleThresholdDays = options.staleThresholdDays ?? 60;
+      const ageDays = Math.floor((nowFn() - parsedMs) / 86_400_000);
+      if (ageDays > staleThresholdDays) {
+        staleWarning = `Upstream mobile tariff data was last updated on ${generatedFor} (${ageDays} days ago); verify current prices and package terms with the operator.`;
+      }
+    }
+  }
+
   return {
-    generatedFor: response.generated_for?.trim() ? response.generated_for.trim() : null,
+    generatedFor,
+    ...(staleWarning !== undefined ? { staleWarning } : {}),
     operators: response.operators ?? [],
     currency: "GEL",
     count: packages.length,

@@ -37,8 +37,10 @@ import {
 import {
   computeExactComparableUnitPrice,
   computeUnitPrice,
+  isSuspectedWholesalePerKgPricing,
   parseProductQuantity,
   type ParsedQuantity,
+  type UnitPriceContext,
 } from "./unit-price.js";
 import type {
   AggregatedBarcodeResult,
@@ -172,6 +174,7 @@ export function mergeStorePrices(
   gamigeOffers: RawStoreOffer[],
   dazogeOffers: RawStoreOffer[],
   quantity: ParsedQuantity | null = null,
+  unitContext?: UnitPriceContext,
 ): MergedStoreOffersResult {
   const gamigeByStore = new Map<string, RawStoreOffer>();
   for (const offer of gamigeOffers) {
@@ -431,7 +434,7 @@ export function mergeStorePrices(
       discountAmount: discount.discountAmount,
       discountPercent: discount.discountPercent,
       delta: minPrice !== null ? roundMoney(entry.price - minPrice) : 0,
-      unitPrice: computeUnitPrice(entry.price, quantity),
+      unitPrice: computeUnitPrice(entry.price, quantity, unitContext),
       inStock: entry.inStock,
       url: entry.url,
       tradeInPrice: entry.tradeInPrice,
@@ -509,6 +512,7 @@ const DAZOGE_PRIORITY_GROCERY_SLUGS = [
 const DAZOGE_PRIORITY_ALCOHOL_SLUGS = ["8000vintages", "alcorium"] as const;
 const DAZOGE_MAX_SUPPLEMENT_STORES = 6;
 const DAZOGE_MAX_SUPPLEMENT_STORES_MULTI_QUERY = 4;
+const DAZOGE_MAX_SUPPLEMENT_REQUESTS = 6;
 const DAZOGE_SUPPLEMENT_CONCURRENCY = 3;
 const MAX_ALT_QUERIES = 2;
 const MAX_EXCLUDE_TERMS = 15;
@@ -734,13 +738,10 @@ export function scoreDazogeRelevance(name: string, query: string): 0 | 1 | 2 {
   return 0;
 }
 
-function sanitizeExcludeTerms(
-  rawExclude: readonly string[] | undefined,
-  activeQueries: readonly string[],
-): string[] {
-  if (!rawExclude || rawExclude.length === 0) {
-    return [];
-  }
+function buildProtectedQueryTerms(activeQueries: readonly string[]): {
+  protectedTokens: Set<string>;
+  protectedStems: Set<string>;
+} {
   const protectedTokens = new Set<string>();
   const protectedStems = new Set<string>();
   for (const query of activeQueries) {
@@ -751,6 +752,35 @@ function sanitizeExcludeTerms(
       }
     }
   }
+  return { protectedTokens, protectedStems };
+}
+
+function conflictsWithProtectedTerms(
+  candidate: string,
+  protectedTokens: ReadonlySet<string>,
+  protectedStems: ReadonlySet<string>,
+): boolean {
+  for (const token of protectedTokens) {
+    if (token === candidate || token.includes(candidate) || candidate.includes(token)) {
+      return true;
+    }
+  }
+  for (const stem of protectedStems) {
+    if (stem === candidate || stem.includes(candidate) || candidate.includes(stem)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeExcludeTerms(
+  rawExclude: readonly string[] | undefined,
+  activeQueries: readonly string[],
+): string[] {
+  if (!rawExclude || rawExclude.length === 0) {
+    return [];
+  }
+  const { protectedTokens, protectedStems } = buildProtectedQueryTerms(activeQueries);
 
   const cleaned: string[] = [];
   const seen = new Set<string>();
@@ -759,28 +789,45 @@ function sanitizeExcludeTerms(
     if (term.length < 2 || seen.has(term)) continue;
 
     // Guard: never exclude a term that matches or is contained in any active query token.
-    let conflictsWithQuery = false;
-    for (const token of protectedTokens) {
-      if (token === term || token.includes(term) || term.includes(token)) {
-        conflictsWithQuery = true;
-        break;
-      }
+    if (conflictsWithProtectedTerms(term, protectedTokens, protectedStems)) {
+      continue;
     }
-    if (!conflictsWithQuery) {
-      for (const stem of protectedStems) {
-        if (stem === term || stem.includes(term) || term.includes(stem)) {
-          conflictsWithQuery = true;
-          break;
-        }
-      }
-    }
-    if (conflictsWithQuery) continue;
 
     seen.add(term);
     cleaned.push(term);
     if (cleaned.length >= MAX_EXCLUDE_TERMS) break;
   }
   return cleaned;
+}
+
+function buildExcludeMatchTerms(
+  excludeTerms: readonly string[],
+  activeQueries: readonly string[],
+): string[] {
+  if (excludeTerms.length === 0) {
+    return [];
+  }
+  const { protectedTokens, protectedStems } = buildProtectedQueryTerms(activeQueries);
+  const expanded: string[] = [];
+  const seen = new Set<string>();
+
+  for (const term of excludeTerms) {
+    if (!seen.has(term)) {
+      seen.add(term);
+      expanded.push(term);
+    }
+    for (const stem of georgianStems(term)) {
+      if (
+        stem.length >= 3 &&
+        !seen.has(stem) &&
+        !conflictsWithProtectedTerms(stem, protectedTokens, protectedStems)
+      ) {
+        seen.add(stem);
+        expanded.push(stem);
+      }
+    }
+  }
+  return expanded;
 }
 
 function matchesExcludeTerms(name: string, excludeTerms: readonly string[]): boolean {
@@ -1163,6 +1210,7 @@ function computeCheapestByStore(params: {
   interface Candidate {
     entry: CheapestByStoreEntry;
     relevanceBucket: 0 | 1 | 2 | 3;
+    suspected: boolean;
     familyRank: 0 | 1 | 2;
     compareValue: number;
   }
@@ -1173,15 +1221,25 @@ function computeCheapestByStore(params: {
     const score = scoreMap.get(item) ?? 0;
     const relevanceBucket: 0 | 1 | 2 | 3 = !applyRelevanceTiering ? 3 : score;
     const quantity = quantityMap.get(item) ?? null;
+    const unitContext = { name: item.name, size: item.size };
 
     for (const offer of item.prices) {
       if (!Number.isFinite(offer.price) || offer.price <= 0) continue;
       const store = offer.store;
+      const offerSuspected = isSuspectedWholesalePerKgPricing({
+        ...unitContext,
+        price: offer.price,
+        quantity,
+      });
       let familyRank: 0 | 1 | 2 = 2;
       let compareValue = offer.price;
 
       if (sort === "unit_price_asc") {
-        const exact = computeExactComparableUnitPrice(offer.price, quantity);
+        const exact = computeExactComparableUnitPrice(
+          offer.price,
+          quantity,
+          unitContext,
+        );
         if (exact !== null && offer.unitPrice) {
           const family: UnitFamily =
             offer.unitPrice.unit === "1L" || offer.unitPrice.unit === "100g"
@@ -1210,12 +1268,16 @@ function computeCheapestByStore(params: {
       if (offer.unitPrice) {
         candidateEntry.unitPrice = offer.unitPrice.label;
       }
+      if (offerSuspected) {
+        candidateEntry.pricePerKgSuspected = true;
+      }
 
       const existing = bestByStore.get(store);
       if (!existing) {
         bestByStore.set(store, {
           entry: candidateEntry,
           relevanceBucket,
+          suspected: offerSuspected,
           familyRank,
           compareValue,
         });
@@ -1225,6 +1287,8 @@ function computeCheapestByStore(params: {
       let isBetter = false;
       if (relevanceBucket !== existing.relevanceBucket) {
         isBetter = relevanceBucket > existing.relevanceBucket;
+      } else if (offerSuspected !== existing.suspected) {
+        isBetter = !offerSuspected;
       } else if (sort === "unit_price_asc") {
         if (familyRank !== existing.familyRank) {
           isBetter = familyRank < existing.familyRank;
@@ -1241,6 +1305,7 @@ function computeCheapestByStore(params: {
         bestByStore.set(store, {
           entry: candidateEntry,
           relevanceBucket,
+          suspected: offerSuspected,
           familyRank,
           compareValue,
         });
@@ -1252,6 +1317,9 @@ function computeCheapestByStore(params: {
     .sort((a, b) => {
       if (applyRelevanceTiering && a.relevanceBucket !== b.relevanceBucket) {
         return b.relevanceBucket - a.relevanceBucket;
+      }
+      if (a.suspected !== b.suspected) {
+        return Number(a.suspected) - Number(b.suspected);
       }
       if (sort === "unit_price_asc") {
         if (a.familyRank !== b.familyRank) return a.familyRank - b.familyRank;
@@ -1329,12 +1397,13 @@ export class PriceAggregatorService {
       return null;
     }
 
+    const unitContext = { name: representative.name, size };
     const quantity = parseProductQuantity({
       size,
       name: representative.name,
       storeType,
     });
-    const merged = mergeStorePrices([], offers, quantity);
+    const merged = mergeStorePrices([], offers, quantity, unitContext);
     if (merged.priceEntries.length === 0) {
       return null;
     }
@@ -1345,6 +1414,13 @@ export class PriceAggregatorService {
       merged.priceEntries.map((p) => p.store),
     ).size;
     const bestStoreCount = Math.max(maxStoreCount, mergedDistinctStores);
+    const pricePerKgSuspected = merged.bestPrice
+      ? isSuspectedWholesalePerKgPricing({
+          ...unitContext,
+          price: merged.bestPrice.price,
+          quantity,
+        })
+      : false;
 
     return {
       id: makeDazogeCompositeId(rawId),
@@ -1361,12 +1437,13 @@ export class PriceAggregatorService {
       cheapestStore: merged.bestPrice,
       highestPrice: merged.highestPrice,
       unitPrice: merged.bestPrice
-        ? computeUnitPrice(merged.bestPrice.price, quantity)
+        ? computeUnitPrice(merged.bestPrice.price, quantity, unitContext)
         : null,
       storeSpread: merged.storeSpread,
       bestDiscount: merged.bestDiscount,
       prices: merged.priceEntries,
       ...(bestStoreCount > mergedDistinctStores ? { storeCount: bestStoreCount } : {}),
+      ...(pricePerKgSuspected ? { pricePerKgSuspected: true } : {}),
     };
   }
 
@@ -1378,14 +1455,22 @@ export class PriceAggregatorService {
     const size = dazogeProduct.volume?.trim() ? dazogeProduct.volume.trim() : null;
     const firstStoreName = dazogeProduct.prices[0]?.store_name ?? "";
     const storeType = firstStoreName ? inferDazogeStoreType(firstStoreName) : null;
+    const unitContext = { name: dazogeProduct.name, size };
     const quantity = parseProductQuantity({
       size,
       name: dazogeProduct.name,
       storeType,
     });
-    const merged = mergeStorePrices([], offers, quantity);
+    const merged = mergeStorePrices([], offers, quantity, unitContext);
     const dazogeUrl = buildDazogeProductUrl(this.dazogeBaseUrl, dazogeProduct.href);
     const barcode = isStandardBarcode(rawId) ? rawId : null;
+    const pricePerKgSuspected = merged.bestPrice
+      ? isSuspectedWholesalePerKgPricing({
+          ...unitContext,
+          price: merged.bestPrice.price,
+          quantity,
+        })
+      : false;
 
     return {
       id: makeDazogeCompositeId(rawId),
@@ -1402,11 +1487,12 @@ export class PriceAggregatorService {
       cheapestStore: merged.bestPrice,
       highestPrice: merged.highestPrice,
       unitPrice: merged.bestPrice
-        ? computeUnitPrice(merged.bestPrice.price, quantity)
+        ? computeUnitPrice(merged.bestPrice.price, quantity, unitContext)
         : null,
       storeSpread: merged.storeSpread,
       bestDiscount: merged.bestDiscount,
       prices: merged.priceEntries,
+      ...(pricePerKgSuspected ? { pricePerKgSuspected: true } : {}),
     };
   }
 
@@ -1446,6 +1532,7 @@ export class PriceAggregatorService {
       gamigeCompare?.product.storeType?.trim() ||
       (firstDazogeStore ? inferDazogeStoreType(firstDazogeStore) : null);
 
+    const unitContext = { name: productName, size: productSize };
     const quantity = parseProductQuantity({
       size: productSize,
       name: productName,
@@ -1456,7 +1543,7 @@ export class PriceAggregatorService {
       ? rawOffersFromGamigeCompare(gamigeCompare, gamigeUrls)
       : [];
     const dazogeOffers = dazogeProduct ? rawOffersFromDazogeProduct(dazogeProduct) : [];
-    const merged = mergeStorePrices(gamigeOffers, dazogeOffers, quantity);
+    const merged = mergeStorePrices(gamigeOffers, dazogeOffers, quantity, unitContext);
 
     const urls: ProductUrls = {};
     const sources: DataSource[] = [];
@@ -1504,7 +1591,7 @@ export class PriceAggregatorService {
       currency: "GEL",
       bestPrice: merged.bestPrice,
       unitPrice: merged.bestPrice
-        ? computeUnitPrice(merged.bestPrice.price, quantity)
+        ? computeUnitPrice(merged.bestPrice.price, quantity, unitContext)
         : null,
       priceSpread: merged.comparePriceSpread,
       priceConflicts: merged.priceConflicts,
@@ -1546,6 +1633,7 @@ export class PriceAggregatorService {
 
     const baseQueries = trimmedQuery ? [trimmedQuery, ...cleanAltQueries] : [];
     const excludeTerms = sanitizeExcludeTerms(params.exclude, baseQueries);
+    const excludeMatchTerms = buildExcludeMatchTerms(excludeTerms, baseQueries);
 
     const queryVariants: string[] = [];
     const seenVariants = new Set<string>();
@@ -1644,6 +1732,7 @@ export class PriceAggregatorService {
         q: variant,
         page: dazogeFetchPage,
         store: resolvedStore?.dazogeSlug ?? undefined,
+        retryOnEmpty: dazogeFetchPage === 1,
       }),
     );
 
@@ -1916,7 +2005,7 @@ export class PriceAggregatorService {
           ) {
             continue;
           }
-          if (matchesExcludeTerms(gItem.name, excludeTerms)) {
+          if (matchesExcludeTerms(gItem.name, excludeMatchTerms)) {
             continue;
           }
           for (const [rawStore, rawPrice] of Object.entries(gItem.prices ?? {})) {
@@ -1936,7 +2025,7 @@ export class PriceAggregatorService {
           if (scoreAgainstQueries(dItem.name, baseQueries) < 1) {
             continue;
           }
-          if (matchesExcludeTerms(dItem.name, excludeTerms)) {
+          if (matchesExcludeTerms(dItem.name, excludeMatchTerms)) {
             continue;
           }
           if (!isValidPositivePrice(dItem.price)) {
@@ -1975,11 +2064,24 @@ export class PriceAggregatorService {
           }
 
           if (missingSlugs.length > 0) {
-            const storeRequests = missingSlugs.map((slug) => ({
-              q: trimmedQuery,
-              page: 1,
-              store: slug,
-            }));
+            const storeRequests: Array<{ q: string; page: number; store: string }> = [];
+            for (const slug of missingSlugs) {
+              if (storeRequests.length >= DAZOGE_MAX_SUPPLEMENT_REQUESTS) break;
+              storeRequests.push({ q: trimmedQuery, page: 1, store: slug });
+            }
+            if (
+              cleanAltQueries.length > 0 &&
+              storeRequests.length < DAZOGE_MAX_SUPPLEMENT_REQUESTS
+            ) {
+              outer: for (const altQuery of cleanAltQueries) {
+                for (const slug of missingSlugs) {
+                  if (storeRequests.length >= DAZOGE_MAX_SUPPLEMENT_REQUESTS) {
+                    break outer;
+                  }
+                  storeRequests.push({ q: altQuery, page: 1, store: slug });
+                }
+              }
+            }
             await fetchDazogeRequests(storeRequests, DAZOGE_SUPPLEMENT_CONCURRENCY);
           } else if (dazogeHasMore && activeDazogeVariantsWithMore.length > 0) {
             // All priority chains already have >= 2 hits; fetch a small extra batch of global pages.
@@ -2103,6 +2205,7 @@ export class PriceAggregatorService {
         const exact = computeExactComparableUnitPrice(
           formatted.cheapestStore.price,
           quantity,
+          { name: raw.name, size: raw.size },
         );
         if (exact !== null) {
           exactUnitMap.set(formatted, exact);
@@ -2186,12 +2289,19 @@ export class PriceAggregatorService {
 
         const gamigeOffers = rawOffersFromGamigeProduct(rawGamige);
         const mergedSize = existingFormatted.size ?? firstVolume;
+        const mergedName = existingFormatted.name || firstValidItem.name;
+        const unitContext = { name: mergedName, size: mergedSize };
         const quantity = parseProductQuantity({
           size: mergedSize,
-          name: existingFormatted.name || firstValidItem.name,
+          name: mergedName,
           storeType: existingFormatted.storeType,
         });
-        const merged = mergeStorePrices(gamigeOffers, dazogeOffers, quantity);
+        const merged = mergeStorePrices(
+          gamigeOffers,
+          dazogeOffers,
+          quantity,
+          unitContext,
+        );
         const dazogeUrl = buildDazogeProductUrl(
           this.dazogeBaseUrl,
           firstValidItem.href,
@@ -2204,9 +2314,20 @@ export class PriceAggregatorService {
           maxDazogeStoreCount,
           mergedDistinctStores,
         );
+        const pricePerKgSuspected = merged.bestPrice
+          ? isSuspectedWholesalePerKgPricing({
+              ...unitContext,
+              price: merged.bestPrice.price,
+              quantity,
+            })
+          : false;
+        const {
+          pricePerKgSuspected: _prevSuspected,
+          ...existingWithoutSuspected
+        } = existingFormatted;
 
         const updatedFormatted: FormattedProduct = {
-          ...existingFormatted,
+          ...existingWithoutSuspected,
           size: mergedSize,
           urls: { ...existingFormatted.urls, dazoge: dazogeUrl },
           sources: existingFormatted.sources.includes("dazoge")
@@ -2215,7 +2336,7 @@ export class PriceAggregatorService {
           cheapestStore: merged.bestPrice,
           highestPrice: merged.highestPrice,
           unitPrice: merged.bestPrice
-            ? computeUnitPrice(merged.bestPrice.price, quantity)
+            ? computeUnitPrice(merged.bestPrice.price, quantity, unitContext)
             : null,
           storeSpread: merged.storeSpread,
           bestDiscount: merged.bestDiscount,
@@ -2224,6 +2345,7 @@ export class PriceAggregatorService {
           ...(merged.priceConflicts.length > 0
             ? { priceConflicts: merged.priceConflicts }
             : {}),
+          ...(pricePerKgSuspected ? { pricePerKgSuspected: true } : {}),
         };
         gamigeFormatted[idx] = updatedFormatted;
         scoreMap.set(
@@ -2232,7 +2354,11 @@ export class PriceAggregatorService {
         );
         quantityMap.set(updatedFormatted, quantity);
         if (merged.bestPrice) {
-          const exact = computeExactComparableUnitPrice(merged.bestPrice.price, quantity);
+          const exact = computeExactComparableUnitPrice(
+            merged.bestPrice.price,
+            quantity,
+            unitContext,
+          );
           if (exact !== null) {
             exactUnitMap.set(updatedFormatted, exact);
           }
@@ -2253,6 +2379,7 @@ export class PriceAggregatorService {
             const exact = computeExactComparableUnitPrice(
               standalone.cheapestStore.price,
               quantity,
+              { name: standalone.name, size: standalone.size },
             );
             if (exact !== null) {
               exactUnitMap.set(standalone, exact);
@@ -2344,7 +2471,17 @@ export class PriceAggregatorService {
         const newCheapest = recomputedPrices[0]!;
         const newHighest = recomputedPrices[recomputedPrices.length - 1]!;
         const quantity = quantityMap.get(item) ?? null;
-        const { priceConflicts: _droppedConflicts, ...rest } = item;
+        const unitContext = { name: item.name, size: item.size };
+        const pricePerKgSuspected = isSuspectedWholesalePerKgPricing({
+          ...unitContext,
+          price: newCheapest.price,
+          quantity,
+        });
+        const {
+          priceConflicts: _droppedConflicts,
+          pricePerKgSuspected: _droppedSuspected,
+          ...rest
+        } = item;
 
         const narrowed: FormattedProduct = {
           ...rest,
@@ -2353,10 +2490,11 @@ export class PriceAggregatorService {
           highestPrice: { store: newHighest.store, price: newHighest.price },
           storeSpread: null,
           bestDiscount,
-          unitPrice: computeUnitPrice(newCheapest.price, quantity),
+          unitPrice: computeUnitPrice(newCheapest.price, quantity, unitContext),
           ...(matchingConflicts && matchingConflicts.length > 0
             ? { priceConflicts: matchingConflicts }
             : {}),
+          ...(pricePerKgSuspected ? { pricePerKgSuspected: true } : {}),
         };
 
         const prevScore = scoreMap.get(item);
@@ -2364,7 +2502,11 @@ export class PriceAggregatorService {
           scoreMap.set(narrowed, prevScore);
         }
         quantityMap.set(narrowed, quantity);
-        const exact = computeExactComparableUnitPrice(newCheapest.price, quantity);
+        const exact = computeExactComparableUnitPrice(
+          newCheapest.price,
+          quantity,
+          unitContext,
+        );
         if (exact !== null) {
           exactUnitMap.set(narrowed, exact);
         }
@@ -2377,10 +2519,10 @@ export class PriceAggregatorService {
 
     // Apply `exclude` filtering over the full candidate pool before dedup, cheapestByStore, and slicing.
     let excludedCount = 0;
-    if (excludeTerms.length > 0) {
+    if (excludeMatchTerms.length > 0) {
       const kept: FormattedProduct[] = [];
       for (const item of combined) {
-        if (matchesExcludeTerms(item.name, excludeTerms)) {
+        if (matchesExcludeTerms(item.name, excludeMatchTerms)) {
           excludedCount += 1;
         } else {
           kept.push(item);
@@ -2400,6 +2542,10 @@ export class PriceAggregatorService {
           const tierDiff = relevanceTier(b) - relevanceTier(a);
           if (tierDiff !== 0) return tierDiff;
         }
+        const suspectedDiff =
+          Number(Boolean(a.pricePerKgSuspected)) -
+          Number(Boolean(b.pricePerKgSuspected));
+        if (suspectedDiff !== 0) return suspectedDiff;
         return (
           (a.cheapestStore?.price ?? Number.POSITIVE_INFINITY) -
           (b.cheapestStore?.price ?? Number.POSITIVE_INFINITY)
@@ -2448,6 +2594,10 @@ export class PriceAggregatorService {
           const tierDiff = relevanceTier(b) - relevanceTier(a);
           if (tierDiff !== 0) return tierDiff;
         }
+        const suspectedDiff =
+          Number(Boolean(a.pricePerKgSuspected)) -
+          Number(Boolean(b.pricePerKgSuspected));
+        if (suspectedDiff !== 0) return suspectedDiff;
         const fDiff = familyRank(a) - familyRank(b);
         if (fDiff !== 0) return fDiff;
         const unitA = exactUnitMap.get(a) ?? getComparableUnitPrice(a);
@@ -2883,23 +3033,41 @@ export class PriceAggregatorService {
           : rawOffersFromGamigeProduct(gamigeProduct);
         const dazogeOffers = rawOffersFromDazogeProduct(dazogeProduct);
         const mergedSize = base.size ?? (dazogeProduct.volume?.trim() || null);
+        const mergedName = base.name || dazogeProduct.name;
+        const unitContext = { name: mergedName, size: mergedSize };
         const quantity = parseProductQuantity({
           size: mergedSize,
-          name: base.name || dazogeProduct.name,
+          name: mergedName,
           storeType: base.storeType,
         });
-        const merged = mergeStorePrices(gamigeOffers, dazogeOffers, quantity);
+        const merged = mergeStorePrices(
+          gamigeOffers,
+          dazogeOffers,
+          quantity,
+          unitContext,
+        );
         const dazogeUrl = buildDazogeProductUrl(this.dazogeBaseUrl, dazogeProduct.href);
+        const pricePerKgSuspected = merged.bestPrice
+          ? isSuspectedWholesalePerKgPricing({
+              ...unitContext,
+              price: merged.bestPrice.price,
+              quantity,
+            })
+          : false;
+        const {
+          pricePerKgSuspected: _prevSuspected,
+          ...baseWithoutSuspected
+        } = base;
 
         formattedProduct = {
-          ...base,
+          ...baseWithoutSuspected,
           size: mergedSize,
           urls: { ...base.urls, dazoge: dazogeUrl },
           sources: ["gamige", "dazoge"],
           cheapestStore: merged.bestPrice,
           highestPrice: merged.highestPrice,
           unitPrice: merged.bestPrice
-            ? computeUnitPrice(merged.bestPrice.price, quantity)
+            ? computeUnitPrice(merged.bestPrice.price, quantity, unitContext)
             : null,
           storeSpread: merged.storeSpread,
           bestDiscount: merged.bestDiscount,
@@ -2907,6 +3075,7 @@ export class PriceAggregatorService {
           ...(merged.priceConflicts.length > 0
             ? { priceConflicts: merged.priceConflicts }
             : {}),
+          ...(pricePerKgSuspected ? { pricePerKgSuspected: true } : {}),
         };
       } else {
         formattedProduct = base;

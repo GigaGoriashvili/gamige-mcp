@@ -35,11 +35,20 @@ export interface DazogeClientOptions {
   cacheTtls?: Partial<DazogeCacheTtlConfig>;
   alertService?: AlertService | null;
   fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  emptyRetryDelayMs?: number;
 }
 
 const DEFAULT_BASE_URL = "https://dazoge.info";
 const DEFAULT_USER_AGENT = "Gamige/0.1.0 (+https://gamige.com)";
 const DEFAULT_TIMEOUT_MS = 8_000;
+const DEFAULT_EMPTY_RETRY_DELAY_MS = 300;
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
 
 const DEFAULT_CACHE_TTLS: DazogeCacheTtlConfig = {
   search: 180_000,
@@ -65,6 +74,8 @@ export class DazogeApiClient {
   private readonly ttls: DazogeCacheTtlConfig;
   private readonly alertService: AlertService | null;
   private readonly fetchFn: typeof fetch;
+  private readonly sleepFn: (ms: number) => Promise<void>;
+  private readonly emptyRetryDelayMs: number;
 
   constructor(options: DazogeClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
@@ -74,6 +85,11 @@ export class DazogeApiClient {
     this.ttls = { ...DEFAULT_CACHE_TTLS, ...options.cacheTtls };
     this.alertService = options.alertService ?? null;
     this.fetchFn = options.fetchFn ?? globalThis.fetch.bind(globalThis);
+    this.sleepFn = options.sleepFn ?? defaultSleep;
+    this.emptyRetryDelayMs = Math.max(
+      0,
+      options.emptyRetryDelayMs ?? DEFAULT_EMPTY_RETRY_DELAY_MS,
+    );
   }
 
   private reportUpstreamError(path: string, error: unknown): void {
@@ -208,32 +224,35 @@ export class DazogeApiClient {
     return parsed as T;
   }
 
-  private async withCache<T>(
-    cacheKey: string,
-    ttlMs: number | ((value: T) => number),
-    fetcher: () => Promise<T>,
-  ): Promise<T> {
-    const cached = await this.cache.get<T>(cacheKey);
-    if (cached !== undefined) {
-      return cached;
+  private validateSearchResponse(data: DazogeSearchResponse): void {
+    if (!this.alertService) {
+      return;
     }
-
-    try {
-      const fresh = await fetcher();
-      const effectiveTtl = typeof ttlMs === "function" ? ttlMs(fresh) : ttlMs;
-      await this.cache.set(cacheKey, fresh, effectiveTtl);
-      return fresh;
-    } catch (error) {
-      if (isTransientUpstreamError(error) && this.cache.getStale) {
-        const stale = await this.cache.getStale<T>(cacheKey);
-        if (stale !== undefined) {
-          console.warn(
-            `[dazoge-client] serving stale cache for ${cacheKey} after upstream error: ${error instanceof Error ? error.message : String(error)}`,
-          );
-          return stale;
-        }
-      }
-      throw error;
+    const check = validateUpstreamSchema(DazogeSearchResponseSchema, data);
+    if (!check.ok) {
+      this.alertService.notify({
+        dedupeKey: "dazoge:schema_drift:search",
+        severity: "critical",
+        source: "dazoge",
+        title: "dazoge.info search schema drift detected",
+        message: "Response from /api/search.json did not match expected schema.",
+        details: { endpoint: "/api/search.json", issues: check.issues },
+      });
+    } else if (
+      hasSuspiciousDazogeFloatPrices(data.items.map((item) => item.price))
+    ) {
+      this.alertService.notify({
+        dedupeKey: "dazoge:price_unit_drift",
+        severity: "warning",
+        source: "dazoge",
+        title: "dazoge.info price unit may have changed",
+        message:
+          "Detected non-integer prices from /api/search.json (expected integer tetri).",
+        details: {
+          endpoint: "/api/search.json",
+          samplePrices: data.items.slice(0, 5).map((item) => item.price),
+        },
+      });
     }
   }
 
@@ -254,52 +273,73 @@ export class DazogeApiClient {
     }
 
     const cacheKey = `dazoge:search:${query.toString()}`;
-    return this.withCache(
-      cacheKey,
-      (data: DazogeSearchResponse) =>
-        Array.isArray(data.items) && data.items.length === 0
-          ? this.ttls.searchEmpty
-          : this.ttls.search,
-      async () => {
+    const cached = await this.cache.get<DazogeSearchResponse>(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    let data: DazogeSearchResponse;
+    try {
+      data = await this.fetchJson<DazogeSearchResponse>(
+        "/api/search.json",
+        query,
+      );
+    } catch (error) {
+      this.reportUpstreamError("/api/search.json", error);
+      if (isTransientUpstreamError(error) && this.cache.getStale) {
+        const stale = await this.cache.getStale<DazogeSearchResponse>(cacheKey);
+        if (stale !== undefined) {
+          console.warn(
+            `[dazoge-client] serving stale cache for ${cacheKey} after upstream error: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return stale;
+        }
+      }
+      throw error;
+    }
+
+    if (
+      params.retryOnEmpty === true &&
+      page === 1 &&
+      Array.isArray(data.items) &&
+      data.items.length === 0
+    ) {
+      await this.sleepFn(this.emptyRetryDelayMs);
+      let shouldCheckStale = false;
       try {
-        const data = await this.fetchJson<DazogeSearchResponse>(
+        const retryData = await this.fetchJson<DazogeSearchResponse>(
           "/api/search.json",
           query,
         );
-        if (this.alertService) {
-          const check = validateUpstreamSchema(DazogeSearchResponseSchema, data);
-          if (!check.ok) {
-            this.alertService.notify({
-              dedupeKey: "dazoge:schema_drift:search",
-              severity: "critical",
-              source: "dazoge",
-              title: "dazoge.info search schema drift detected",
-              message: "Response from /api/search.json did not match expected schema.",
-              details: { endpoint: "/api/search.json", issues: check.issues },
-            });
-          } else if (
-            hasSuspiciousDazogeFloatPrices(data.items.map((item) => item.price))
-          ) {
-            this.alertService.notify({
-              dedupeKey: "dazoge:price_unit_drift",
-              severity: "warning",
-              source: "dazoge",
-              title: "dazoge.info price unit may have changed",
-              message:
-                "Detected non-integer prices from /api/search.json (expected integer tetri).",
-              details: {
-                endpoint: "/api/search.json",
-                samplePrices: data.items.slice(0, 5).map((item) => item.price),
-              },
-            });
-          }
+        data = retryData;
+        if (Array.isArray(retryData.items) && retryData.items.length === 0) {
+          shouldCheckStale = true;
         }
-        return data;
-      } catch (error) {
-        this.reportUpstreamError("/api/search.json", error);
-        throw error;
+      } catch (retryError) {
+        this.reportUpstreamError("/api/search.json", retryError);
+        if (isTransientUpstreamError(retryError)) {
+          shouldCheckStale = true;
+        }
       }
-    });
+
+      if (shouldCheckStale && this.cache.getStale) {
+        const stale = await this.cache.getStale<DazogeSearchResponse>(cacheKey);
+        if (stale && Array.isArray(stale.items) && stale.items.length > 0) {
+          console.warn(
+            `[dazoge-client] serving stale non-empty cache for ${cacheKey} after empty retry`,
+          );
+          return stale;
+        }
+      }
+    }
+
+    this.validateSearchResponse(data);
+    const effectiveTtl =
+      Array.isArray(data.items) && data.items.length === 0
+        ? this.ttls.searchEmpty
+        : this.ttls.search;
+    await this.cache.set(cacheKey, data, effectiveTtl);
+    return data;
   }
 
   async getProduct(id: string): Promise<DazogeProductResponse | null> {

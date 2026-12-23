@@ -44,6 +44,7 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       ? new DazogeApiClient({
           cache: new NoopCacheStore(),
           fetchFn: dazogeFetch,
+          sleepFn: async () => {},
         })
       : null;
     const mcpServer = createGamigeMcpServer(apiClient, { dazogeClient });

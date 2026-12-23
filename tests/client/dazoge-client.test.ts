@@ -258,4 +258,169 @@ describe("DazogeApiClient", () => {
 
     await alertService.flush();
   });
+
+  it("retries once on empty page-1 response when retryOnEmpty=true without leaking retryOnEmpty in URL", async () => {
+    const sleepCalls: number[] = [];
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResp({ q: "შამპუნი", page: 1, items: [], hasMore: false }),
+      )
+      .mockResolvedValueOnce(
+        jsonResp({
+          q: "შამპუნი",
+          page: 1,
+          hasMore: false,
+          items: [
+            {
+              name: "შამპუნი 400მლ",
+              price: 890,
+              store: { name: "სუფთა სახლი" },
+              href: "/product/sufta_saxli_1/shampoo",
+            },
+          ],
+        }),
+      );
+    const cache = new InMemoryCacheStore({ defaultTtlMs: 60_000 });
+    const client = new DazogeApiClient({
+      cache,
+      emptyRetryDelayMs: 250,
+      sleepFn: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      fetchFn: fetchMock,
+    });
+
+    const res = await client.search({
+      q: "შამპუნი",
+      store: "sufta_saxli",
+      retryOnEmpty: true,
+    });
+
+    expect(res.items).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sleepCalls).toEqual([250]);
+    const url = new URL(String(fetchMock.mock.calls[0]![0]));
+    expect(url.searchParams.has("retryOnEmpty")).toBe(false);
+
+    // Recovered non-empty result is cached normally
+    const cached = await client.search({
+      q: "შამპუნი",
+      store: "sufta_saxli",
+      retryOnEmpty: true,
+    });
+    expect(cached.items).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to non-empty stale cache without overwriting it when empty retry stays empty or throws transiently", async () => {
+    let now = 1000;
+    const cache = new InMemoryCacheStore({
+      defaultTtlMs: 1000,
+      staleRetentionMs: 60_000,
+      now: () => now,
+    });
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      // 1. initial warm cache
+      .mockResolvedValueOnce(
+        jsonResp({
+          q: "შამპუნი",
+          page: 1,
+          hasMore: false,
+          items: [
+            {
+              name: "შამპუნი 400მლ",
+              price: 890,
+              store: { name: "სუფთა სახლი" },
+              href: "/product/sufta_saxli_1/shampoo",
+            },
+          ],
+        }),
+      )
+      // 2. both empty after expiry
+      .mockResolvedValueOnce(jsonResp({ q: "შამპუნი", page: 1, items: [], hasMore: false }))
+      .mockResolvedValueOnce(jsonResp({ q: "შამპუნი", page: 1, items: [], hasMore: false }))
+      // 3. empty then transient 429
+      .mockResolvedValueOnce(jsonResp({ q: "შამპუნი", page: 1, items: [], hasMore: false }))
+      .mockResolvedValueOnce(new Response("Too many requests", { status: 429 }));
+
+    const client = new DazogeApiClient({
+      cache,
+      cacheTtls: { search: 1000, searchEmpty: 1000 },
+      sleepFn: async () => {},
+      fetchFn: fetchMock,
+    });
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const warm = await client.search({ q: "შამპუნი", store: "sufta_saxli" });
+    expect(warm.items).toHaveLength(1);
+
+    now = 5000; // expired TTL, within stale retention
+    const fromStale1 = await client.search({
+      q: "შამპუნი",
+      store: "sufta_saxli",
+      retryOnEmpty: true,
+    });
+    expect(fromStale1.items).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    // Confirm stale fallback was NOT re-saved as fresh in cache
+    expect(await cache.get("dazoge:search:q=%E1%83%A8%E1%83%90%E1%83%9B%E1%83%9E%E1%83%A3%E1%83%9C%E1%83%98&store=sufta_saxli")).toBeUndefined();
+
+    const fromStale2 = await client.search({
+      q: "შამპუნი",
+      store: "sufta_saxli",
+      retryOnEmpty: true,
+    });
+    expect(fromStale2.items).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    warnSpy.mockRestore();
+  });
+
+  it("returns empty response when retryOnEmpty stays empty with no stale cache, and skips retry when false/omitted or page >= 2", async () => {
+    const sleepCalls: number[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const q = url.searchParams.get("q") ?? "";
+      const page = Number(url.searchParams.get("page") ?? "1");
+      return jsonResp({ q, page, items: [], hasMore: false });
+    });
+    const client = new DazogeApiClient({
+      cache: new InMemoryCacheStore(),
+      sleepFn: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      fetchFn: fetchMock,
+    });
+
+    // retryOnEmpty=true, page=1, no stale -> 2 calls, returns empty
+    const r1 = await client.search({ q: "empty-retry", retryOnEmpty: true });
+    expect(r1.items).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sleepCalls).toHaveLength(1);
+
+    // retryOnEmpty omitted -> 1 call
+    fetchMock.mockClear();
+    sleepCalls.length = 0;
+    const r2 = await client.search({ q: "empty-default" });
+    expect(r2.items).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleepCalls).toHaveLength(0);
+
+    // retryOnEmpty=false -> 1 call
+    fetchMock.mockClear();
+    const r3 = await client.search({ q: "empty-false", retryOnEmpty: false });
+    expect(r3.items).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleepCalls).toHaveLength(0);
+
+    // retryOnEmpty=true, page=2 -> 1 call
+    fetchMock.mockClear();
+    const r4 = await client.search({ q: "empty-p2", page: 2, retryOnEmpty: true });
+    expect(r4.items).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sleepCalls).toHaveLength(0);
+  });
 });

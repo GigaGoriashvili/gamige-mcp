@@ -375,6 +375,7 @@ describe("PriceAggregatorService", () => {
     const dazogeClient = new DazogeApiClient({
       cache: new NoopCacheStore(),
       fetchFn: dazogeFetch,
+      sleepFn: async () => {},
     });
     return new PriceAggregatorService(gamigeClient, dazogeClient);
   }
@@ -461,9 +462,23 @@ describe("PriceAggregatorService", () => {
     const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
       jsonResp({ results: [], total: 0, page: 1, limit: 10 }),
     );
-    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
-      jsonResp({ q: "x", page: 1, items: [], hasMore: false }),
-    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const store = url.searchParams.get("store");
+      return jsonResp({
+        q: url.searchParams.get("q") ?? "x",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: store === "sufta_saxli" ? "შამპუნი 400მლ" : "ღვინო 750მლ",
+            price: 1200,
+            store: { name: store === "sufta_saxli" ? "სუფთა სახლი" : "ალკორიუმი" },
+            href: store === "sufta_saxli" ? "/product/sufta_saxli_1/x" : "/product/alcorium_1/x",
+          },
+        ],
+      });
+    });
     const agg = createAggregator(gamigeFetch, dazogeFetch);
 
     // dazoge-only store -> skip gamige
@@ -2338,6 +2353,458 @@ describe("PriceAggregatorService", () => {
     expect(collapseNearDuplicates([eanMulti, eanSingle]).map((i) => i.id)).toEqual([
       "ean-multi",
       "ean-single",
+    ]);
+  });
+
+  it("suppresses unitPrice, flags pricePerKgSuspected, and demotes wholesale bulk sacks in price_asc, unit_price_asc, and cheapestByStore", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: [
+          {
+            id: "oats-sack",
+            name: "შვრიის ფანტელი 25კგ ხარშვის გარეშე (ტომარა=25კგ)",
+            size: "25 კგ",
+            prices: { Jibe: 1.7 },
+            slug: "oats-sack",
+            storeType: "grocery",
+          },
+          {
+            id: "oats-retail-jibe",
+            name: "შვრიის ფანტელი 500გ",
+            size: "500გ",
+            prices: { Jibe: 3.5 },
+            slug: "oats-retail-jibe",
+            storeType: "grocery",
+          },
+          {
+            id: "oats-nosize",
+            name: "შვრიის ფანტელი ეკო",
+            prices: { Goodwill: 4.9 },
+            slug: "oats-nosize",
+            storeType: "grocery",
+          },
+          {
+            id: "cheese-box",
+            name: "ყველი 10კგ (ყუთი=10კგ)",
+            size: "10 კგ",
+            prices: { Fresco: 18 },
+            slug: "cheese-box",
+            storeType: "grocery",
+          },
+          {
+            id: "walnut-sack",
+            name: "ნიგოზი 10კგ (ტომარა=10კგ)",
+            size: "10 კგ",
+            prices: { Agrohub: 25 },
+            slug: "walnut-sack",
+            storeType: "grocery",
+          },
+        ],
+        total: 5,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({ q: "x", page: 1, hasMore: false, items: [] }),
+    );
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+
+    // unit_price_asc: normal retail packs (even oats-nosize with null unitPrice) beat suspected bulk sacks
+    const unitRes = await agg.searchProducts({
+      q: "შვრიის ფანტელი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+    expect(unitRes.results.map((r) => r.id)).toEqual([
+      "oats-retail-jibe",
+      "oats-nosize",
+      "oats-sack",
+    ]);
+    const sackUnit = unitRes.results[2]!;
+    expect(sackUnit.unitPrice).toBeNull();
+    expect(sackUnit.pricePerKgSuspected).toBe(true);
+    // Jibe has both normal retail and suspected sack -> normal retail wins in cheapestByStore
+    expect(unitRes.cheapestByStore.find((e) => e.store === "ჯიბე")?.id).toBe(
+      "oats-retail-jibe",
+    );
+    expect(
+      unitRes.cheapestByStore.find((e) => e.store === "ჯიბე")?.pricePerKgSuspected,
+    ).toBeUndefined();
+
+    // price_asc: suspected sack at 1.70 GEL must rank behind normal retail packs (3.50, 4.90)
+    const priceRes = await agg.searchProducts({
+      q: "შვრიის ფანტელი",
+      storeType: "grocery",
+      sort: "price_asc",
+    });
+    expect(priceRes.results.map((r) => r.id)).toEqual([
+      "oats-retail-jibe",
+      "oats-nosize",
+      "oats-sack",
+    ]);
+
+    // When a chain ONLY has a suspected bulk sack, keep it flagged and sorted after normal retail chains
+    const cheeseRes = await agg.searchProducts({
+      q: "ყველი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+    const cheeseBox = cheeseRes.results.find((r) => r.id === "cheese-box")!;
+    expect(cheeseBox.unitPrice).toBeNull();
+    expect(cheeseBox.pricePerKgSuspected).toBe(true);
+    expect(cheeseRes.cheapestByStore).toEqual([
+      expect.objectContaining({
+        store: "ფრესკო",
+        id: "cheese-box",
+        price: 18,
+        pricePerKgSuspected: true,
+      }),
+    ]);
+
+    // Walnut 10kg box/sack at 25 GEL is flagged and suppressed too
+    const walnutRes = await agg.searchProducts({
+      q: "ნიგოზი",
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+    const walnutSack = walnutRes.results.find((r) => r.id === "walnut-sack")!;
+    expect(walnutSack.unitPrice).toBeNull();
+    expect(walnutSack.pricePerKgSuspected).toBe(true);
+  });
+
+  it("retries empty primary page-1 dazoge response once, but never retries empty missing-store supplements", async () => {
+    // 1. Primary page 1 recovers on retry
+    let primaryAttempts = 0;
+    const gamigeFetchEmpty = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({ results: [], total: 0, page: 1, limit: 200 }),
+    );
+    const dazogeRetryFetch = vi.fn<typeof fetch>().mockImplementation(async () => {
+      primaryAttempts += 1;
+      if (primaryAttempts === 1) {
+        return jsonResp({ q: "შამპუნი", page: 1, items: [], hasMore: false });
+      }
+      return jsonResp({
+        q: "შამპუნი",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "შამპუნი 400მლ",
+            price: 750,
+            volume: "400 მლ",
+            store: { name: "სუფთა სახლი" },
+            href: "/product/sufta_saxli_77/shampoo",
+          },
+        ],
+      });
+    });
+
+    const aggRetry = createAggregator(gamigeFetchEmpty, dazogeRetryFetch);
+    const recovered = await aggRetry.searchProducts({
+      q: "შამპუნი",
+      store: "სუფთა სახლი",
+    });
+    expect(dazogeRetryFetch).toHaveBeenCalledTimes(2);
+    expect(recovered.results).toHaveLength(1);
+    expect(recovered.results[0]?.cheapestStore).toEqual({
+      store: "სუფთა სახლი",
+      price: 7.5,
+    });
+
+    // 2. Missing-store supplement requests must NOT retry on items: []
+    const gamigeBroad = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: [
+          {
+            id: "g1",
+            name: "ბრინჯი 1კგ",
+            prices: { Carrefour: 4.5, "2 Nabiji": 4.2, SPAR: 4.8 },
+            slug: "g1",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeSuppFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      if (url.searchParams.get("store")) {
+        return jsonResp({ q: "ბრინჯი", page: 1, items: [], hasMore: false });
+      }
+      return jsonResp({
+        q: "ბრინჯი",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "ბრინჯი კარფური 1კგ",
+            price: 450,
+            store: { name: "კარფური" },
+            href: "/product/carrefour_1/r",
+          },
+        ],
+      });
+    });
+
+    const aggSupp = createAggregator(gamigeBroad, dazogeSuppFetch);
+    await aggSupp.searchProducts({
+      q: "ბრინჯი",
+      storeType: "grocery",
+      sort: "price_asc",
+    });
+    const supplementCalls = dazogeSuppFetch.mock.calls.filter((call) =>
+      new URL(String(call[0])).searchParams.has("store"),
+    );
+    expect(supplementCalls).toHaveLength(6); // exactly 1 request per missing store, zero retries
+  });
+
+  it("expands exclude terms with Georgian stems while keeping filters.exclude clean and protecting active queries", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: [
+          {
+            id: "oat-real",
+            name: "შვრიის ფანტელი 500გ",
+            prices: { "2 Nabiji": 2.9 },
+            slug: "oat-real",
+            storeType: "grocery",
+          },
+          {
+            id: "oat-cookie",
+            name: "შვრიის ორცხობილის ნამცხვარი 200გ",
+            prices: { Carrefour: 1.9 },
+            slug: "oat-cookie",
+            storeType: "grocery",
+          },
+          {
+            id: "chicken-fillet",
+            name: "შვრიის ქათმის ფილე 1კგ",
+            prices: { Nikora: 12.0 },
+            slug: "chicken-fillet",
+            storeType: "grocery",
+          },
+          {
+            id: "oat-porridge",
+            name: "შვრიის ფაფის ნაკრები 300გ",
+            prices: { SPAR: 2.5 },
+            slug: "oat-porridge",
+            storeType: "grocery",
+          },
+        ],
+        total: 4,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({ q: "შვრიის", page: 1, hasMore: false, items: [] }),
+    );
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+
+    const res = await agg.searchProducts({
+      q: "შვრია",
+      storeType: "grocery",
+      sort: "price_asc",
+      exclude: ["ორცხობილა", "ქათამი", "ფაფა", "შვრიის"], // 'შვრიის' must remain protected
+    });
+    expect(res.filters.exclude).toEqual(["ორცხობილა", "ქათამი", "ფაფა"]);
+    expect(res.excludedCount).toBe(3);
+    expect(res.results.map((r) => r.id)).toEqual(["oat-real"]);
+
+    // Verify q="შაქარი" with exclude=["შაქრიანი"] protects query matches
+    const sugarGamige = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "sugar-1",
+            name: "შაქარი თეთრი 1კგ",
+            prices: { Carrefour: 3.1 },
+            slug: "sugar-1",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const sugarAgg = createAggregator(sugarGamige, dazogeFetch);
+    const sugarRes = await sugarAgg.searchProducts({
+      q: "შაქარი",
+      storeType: "grocery",
+      exclude: ["შაქრიანი"],
+    });
+    expect(sugarRes.excludedCount).toBe(0);
+    expect(sugarRes.results.map((r) => r.id)).toEqual(["sugar-1"]);
+
+    // Verify syncopated stem in active query protects nominative exclude (q="ქათმის ბულიონი", exclude=["ქათამი"])
+    const brothGamige = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "broth-1",
+            name: "ქათმის ბულიონი 100გ",
+            prices: { SPAR: 1.5 },
+            slug: "broth-1",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const brothAgg = createAggregator(brothGamige, dazogeFetch);
+    const brothRes = await brothAgg.searchProducts({
+      q: "ქათმის ბულიონი",
+      storeType: "grocery",
+      exclude: ["ქათამი"],
+    });
+    expect(brothRes.excludedCount).toBe(0);
+    expect(brothRes.results.map((r) => r.id)).toEqual(["broth-1"]);
+  });
+
+  it("uses remaining missing-store supplement budget for altQueries up to hard cap of 6 requests", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "g-oat",
+            name: "შვრიის ფანტელი 500გ",
+            prices: { Carrefour: 3.5, "2 Nabiji": 3.2, SPAR: 3.8 },
+            slug: "g-oat",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const store = url.searchParams.get("store");
+      const q = url.searchParams.get("q");
+      if (store === "libre" && q === "ჰერკულესი") {
+        return jsonResp({
+          q,
+          page: 1,
+          hasMore: false,
+          items: [
+            {
+              name: "ჰერკულესი ბრუგენი 500გ",
+              price: 199,
+              volume: "500 გ",
+              store: { name: "ლიბრე" },
+              href: "/product/libre_herk_1/hercules",
+            },
+          ],
+        });
+      }
+      if (store) {
+        return jsonResp({ q: q ?? "", page: 1, hasMore: false, items: [] });
+      }
+      return jsonResp({
+        q: q ?? "",
+        page: 1,
+        hasMore: true,
+        items: [],
+      });
+    });
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+    const res = await agg.searchProducts({
+      q: "შვრიის ფანტელი",
+      altQueries: ["ჰერკულესი"],
+      storeType: "grocery",
+      sort: "unit_price_asc",
+    });
+
+    const suppCalls = dazogeFetch.mock.calls
+      .map((call) => new URL(String(call[0])))
+      .filter((u) => u.searchParams.has("store"));
+    expect(suppCalls).toHaveLength(6); // hard cap: 4 primary + 2 altQuery for top 2 missing stores
+    expect(
+      suppCalls.some(
+        (u) =>
+          u.searchParams.get("store") === "libre" &&
+          u.searchParams.get("q") === "ჰერკულესი",
+      ),
+    ).toBe(true);
+    expect(res.results.some((r) => r.id === "dazoge:libre_herk_1")).toBe(true);
+    expect(res.cheapestByStore.find((e) => e.store === "ლიბრე")?.id).toBe(
+      "dazoge:libre_herk_1",
+    );
+
+    // Also verify 2 missing stores + 2 altQueries stays bounded at 6 total supplemental requests
+    const gamigeSixStores = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "g-1",
+            name: "შვრიის ფანტელი 1კგ",
+            prices: {
+              Nikora: 4.0,
+              Zgapari: 4.1,
+              Gvirila: 4.2,
+              Nazilbe: 4.3,
+              Alubali: 4.4,
+              Fresco: 4.5,
+            },
+            slug: "g-1",
+            storeType: "grocery",
+          },
+          {
+            id: "g-2",
+            name: "შვრიის ფანტელი 500გ",
+            prices: {
+              Nikora: 2.5,
+              Zgapari: 2.6,
+              Gvirila: 2.7,
+              Nazilbe: 2.8,
+              Alubali: 2.9,
+              Fresco: 3.0,
+            },
+            slug: "g-2",
+            storeType: "grocery",
+          },
+        ],
+        total: 2,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeCapFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      return jsonResp({
+        q: url.searchParams.get("q") ?? "",
+        page: 1,
+        hasMore: !url.searchParams.has("store"),
+        items: [],
+      });
+    });
+    const capAgg = createAggregator(gamigeSixStores, dazogeCapFetch);
+    await capAgg.searchProducts({
+      q: "შვრიის ფანტელი",
+      altQueries: ["ჰერკულესი", "გერკულესი"],
+      storeType: "grocery",
+      sort: "price_asc",
+    });
+    const capSuppCalls = dazogeCapFetch.mock.calls
+      .map((call) => new URL(String(call[0])))
+      .filter((u) => u.searchParams.has("store"));
+    expect(capSuppCalls).toHaveLength(6); // 2 primary + 2 alt[0] + 2 alt[1]
+    expect(capSuppCalls.map((u) => `${u.searchParams.get("store")}:${u.searchParams.get("q")}`)).toEqual([
+      "libre:შვრიის ფანტელი",
+      "jibe:შვრიის ფანტელი",
+      "libre:ჰერკულესი",
+      "jibe:ჰერკულესი",
+      "libre:გერკულესი",
+      "jibe:გერკულესი",
     ]);
   });
 });

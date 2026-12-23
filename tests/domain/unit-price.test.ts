@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  computeExactComparableUnitPrice,
   computeUnitPrice,
+  isSuspectedWholesalePerKgPricing,
   parseProductQuantity,
 } from "../../src/domain/unit-price.js";
 
@@ -134,6 +136,119 @@ describe("unit-price", () => {
       price: 0.18,
       unit: "100g",
       label: "0.18 ₾/100გრ",
+    });
+
+    // Explicit wholesale bulk-container markers priced per kg
+    const oatsQty = parseProductQuantity({
+      name: "შვრიის ფანტელი 25კგ (ტომარა=25კგ)",
+      size: "25 კგ",
+    });
+    expect(
+      isSuspectedWholesalePerKgPricing({
+        name: "შვრიის ფანტელი 25კგ (ტომარა=25კგ)",
+        size: "25 კგ",
+        price: 1.7,
+        quantity: oatsQty,
+      }),
+    ).toBe(true);
+    expect(
+      computeUnitPrice(1.7, oatsQty, {
+        name: "შვრიის ფანტელი 25კგ (ტომარა=25კგ)",
+        size: "25 კგ",
+      }),
+    ).toBeNull();
+    expect(
+      computeExactComparableUnitPrice(1.7, oatsQty, {
+        name: "შვრიის ფანტელი 25კგ (ტომარა=25კგ)",
+        size: "25 კგ",
+      }),
+    ).toBeNull();
+
+    const cheeseQty = parseProductQuantity({ name: "ყველი 10კგ (ყუთი=10კგ)" });
+    expect(
+      isSuspectedWholesalePerKgPricing({
+        name: "ყველი 10კგ (ყუთი=10კგ)",
+        price: 18,
+        quantity: cheeseQty,
+      }),
+    ).toBe(true);
+    expect(
+      computeUnitPrice(18, cheeseQty, { name: "ყველი 10კგ (ყუთი=10კგ)" }),
+    ).toBeNull();
+
+    const walnutQty = parseProductQuantity({ name: "ნიგოზი 10კგ (ტომარა=10კგ)" });
+    expect(
+      isSuspectedWholesalePerKgPricing({
+        name: "ნიგოზი 10კგ (ტომარა=10კგ)",
+        price: 25,
+        quantity: walnutQty,
+      }),
+    ).toBe(true);
+    expect(
+      computeUnitPrice(25, walnutQty, { name: "ნიგოზი 10კგ (ტომარა=10კგ)" }),
+    ).toBeNull();
+
+    const sackRiceQty = parseProductQuantity({ name: "ბრინჯი 25კგ (მეშოკი:25კგ)" });
+    expect(
+      isSuspectedWholesalePerKgPricing({
+        name: "ბრინჯი 25კგ (მეშოკი:25კგ)",
+        price: 20,
+        quantity: sackRiceQty,
+      }),
+    ).toBe(true);
+    expect(
+      computeExactComparableUnitPrice(20, sackRiceQty, {
+        name: "ბრინჯი 25კგ (მეშოკი:25კგ)",
+      }),
+    ).toBeNull();
+
+    // Legitimate whole-sack prices and retail multipacks (შეკვრა=) stay valid
+    const flourSackQty = parseProductQuantity({ name: "ფქვილი 25კგ (ტომარა=25კგ)" });
+    expect(
+      isSuspectedWholesalePerKgPricing({
+        name: "ფქვილი 25კგ (ტომარა=25კგ)",
+        price: 45,
+        quantity: flourSackQty,
+      }),
+    ).toBe(false);
+    expect(
+      computeUnitPrice(45, flourSackQty, { name: "ფქვილი 25კგ (ტომარა=25კგ)" }),
+    ).toEqual({
+      price: 0.18,
+      unit: "100g",
+      label: "0.18 ₾/100გრ",
+    });
+
+    const retailRiceQty = parseProductQuantity({ name: "ბრინჯი 500გ (შეკვრა=500გ)" });
+    expect(
+      isSuspectedWholesalePerKgPricing({
+        name: "ბრინჯი 500გ (შეკვრა=500გ)",
+        price: 2.5,
+        quantity: retailRiceQty,
+      }),
+    ).toBe(false);
+    expect(
+      computeUnitPrice(2.5, retailRiceQty, { name: "ბრინჯი 500გ (შეკვრა=500გ)" }),
+    ).toEqual({
+      price: 0.5,
+      unit: "100g",
+      label: "0.50 ₾/100გრ",
+    });
+
+    const multipackRiceQty = parseProductQuantity({ name: "ბრინჯი 10კგ (შეკვრა=10კგ)" });
+    expect(
+      isSuspectedWholesalePerKgPricing({
+        name: "ბრინჯი 10კგ (შეკვრა=10კგ)",
+        price: 25,
+        quantity: multipackRiceQty,
+      }),
+    ).toBe(false);
+    expect(
+      computeUnitPrice(25, multipackRiceQty, { name: "ბრინჯი 10კგ (შეკვრა=10კგ)" }),
+    ).toEqual({
+      price: 0.25,
+      unit: "100g",
+      label: "0.25 ₾/100გრ",
     });
   });
 

@@ -51,7 +51,8 @@ export const DAZOGE_SUPPORTED_SECTORS: StoreSector[] = [
 
 /**
  * Exhaustive catalog of all 25 stores on dazoge.info (19 grocery/household,
- * 4 pharmacy, 2 alcohol), mapped to their gamige.com equivalents where shared.
+ * 4 pharmacy, 2 alcohol), mapped to their gamige.com equivalents where shared,
+ * plus gamige.com-only grocery chains (`VAKE BY SPAR`, 26 total).
  */
 export const STORE_REGISTRY: readonly StoreDefinition[] = [
   // Grocery / Household — shared with gamige.com (9)
@@ -223,6 +224,16 @@ export const STORE_REGISTRY: readonly StoreDefinition[] = [
     dazogeSlug: "alubali",
     sources: ["dazoge"],
     aliases: ["ალუბალი", "alubali"],
+  },
+
+  // Grocery — gamige.com only (1)
+  {
+    canonicalName: "VAKE BY SPAR",
+    englishName: "VAKE BY SPAR",
+    sector: "grocery",
+    gamigeName: "VAKE BY SPAR",
+    sources: ["gamige"],
+    aliases: ["vake by spar", "vake spar", "ვაკე სპარი", "ვაკე ბაი სპარი"],
   },
 
   // Pharmacy — shared with gamige.com (4)

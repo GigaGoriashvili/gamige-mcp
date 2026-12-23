@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DAZOGE_SLUG_SET } from "../../src/client/dazoge-slugs.js";
 import {
   canonicalizeStoreName,
   findStoreDefinition,
@@ -8,13 +9,14 @@ import {
 } from "../../src/domain/store-registry.js";
 
 describe("store-registry", () => {
-  it("contains all 25 dazoge.info stores across grocery (19), pharmacy (4), and alcohol (2)", () => {
-    expect(STORE_REGISTRY).toHaveLength(25);
-    expect(listStores({ sector: "grocery" }).count).toBe(19);
+  it("contains all 25 dazoge.info stores plus VAKE BY SPAR (26 total: grocery 20, pharmacy 4, alcohol 2)", () => {
+    expect(STORE_REGISTRY).toHaveLength(26);
+    expect(listStores({ sector: "grocery" }).count).toBe(20);
     expect(listStores({ sector: "pharmacy" }).count).toBe(4);
     expect(listStores({ sector: "alcohol" }).count).toBe(2);
     expect(listStores({ source: "dazoge" }).count).toBe(25);
-    expect(listStores({ source: "gamige" }).count).toBe(13);
+    expect(listStores({ source: "gamige" }).count).toBe(14);
+    expect(DAZOGE_SLUG_SET.size).toBe(25);
   });
 
   it("canonicalizes Georgian, English, and slug variants to Georgian names", () => {
@@ -29,6 +31,9 @@ describe("store-registry", () => {
     expect(canonicalizeStoreName("8000vintages")).toBe("8000 მოსავალი");
     expect(canonicalizeStoreName("GPC")).toBe("ჯპს");
     expect(canonicalizeStoreName("ჯიპისი")).toBe("ჯპს");
+    expect(canonicalizeStoreName("ვაკე სპარი")).toBe("VAKE BY SPAR");
+    expect(canonicalizeStoreName("VAKE BY SPAR")).toBe("VAKE BY SPAR");
+    expect(canonicalizeStoreName("SPAR")).toBe("სპარი");
     // Unknown stores remain unchanged
     expect(canonicalizeStoreName("Kontakt")).toBe("Kontakt");
     expect(canonicalizeStoreName("EE")).toBe("EE");
@@ -44,6 +49,13 @@ describe("store-registry", () => {
     expect(dazogeOnly.gamigeStore).toBeNull();
     expect(dazogeOnly.dazogeSlug).toBe("sufta_saxli");
     expect(dazogeOnly.sources).toEqual(["dazoge"]);
+
+    const vakeBySpar = resolveStoreQuery("VAKE BY SPAR");
+    expect(vakeBySpar.matched?.canonicalName).toBe("VAKE BY SPAR");
+    expect(vakeBySpar.canonicalName).toBe("VAKE BY SPAR");
+    expect(vakeBySpar.gamigeStore).toBe("VAKE BY SPAR");
+    expect(vakeBySpar.dazogeSlug).toBeNull();
+    expect(vakeBySpar.sources).toEqual(["gamige"]);
 
     const gamigeOnly = resolveStoreQuery("Kontakt");
     expect(gamigeOnly.matched).toBeNull();

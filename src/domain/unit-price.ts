@@ -324,6 +324,49 @@ export function parseProductQuantity(input: {
   return fromSize;
 }
 
+export interface UnitPriceContext {
+  name?: string | null;
+  size?: string | null;
+}
+
+// Explicit wholesale bulk-container markers (intentionally excludes retail multipack "შეკვრა=").
+const WHOLESALE_BULK_CONTAINER_RE =
+  /(?:ტომარა|ტომარაში|ყუთი|ყუთში|მეშოკი|მეშოკში)\s*[=:]/i;
+
+/**
+ * Detects bulk 10kg+ weight SKUs that are likely priced per 1kg in upstream ERP data
+ * (e.g. "შვრიის ფანტელი 25კგ (ტომარა=25კგ)" at 1.70 GEL, or "ნიგოზი 10კგ (ტომარა=10კგ)" at 25 GEL).
+ */
+export function isSuspectedWholesalePerKgPricing(params: {
+  name?: string | null;
+  size?: string | null;
+  price: number;
+  quantity: ParsedQuantity | null;
+}): boolean {
+  const { name, size, price, quantity } = params;
+  if (
+    !quantity ||
+    quantity.unit !== "100g" ||
+    !Number.isFinite(quantity.standardUnits) ||
+    quantity.standardUnits < 100 ||
+    !Number.isFinite(price) ||
+    price <= 0
+  ) {
+    return false;
+  }
+
+  const kg = quantity.standardUnits / 10;
+  const pricePerKg = price / kg;
+  if (pricePerKg < 0.35) {
+    return true;
+  }
+
+  const text = `${name ?? ""} ${size ?? ""}`;
+  return (
+    WHOLESALE_BULK_CONTAINER_RE.test(text) && pricePerKg < 3.0 && price < 35
+  );
+}
+
 /**
  * Returns the unrounded unit price normalized to a comparable scale
  * (GEL per 1kg for "100g", GEL per 1L/1pc/1tab otherwise) for accurate sorting.
@@ -331,6 +374,7 @@ export function parseProductQuantity(input: {
 export function computeExactComparableUnitPrice(
   price: number,
   quantity: ParsedQuantity | null,
+  context?: UnitPriceContext,
 ): number | null {
   if (
     !quantity ||
@@ -342,12 +386,13 @@ export function computeExactComparableUnitPrice(
     return null;
   }
 
-  // Guard against loose-bulk wholesale-sack labels priced per 1kg
-  // (e.g. "ბრინჯი გრძელი / 25კგ" at 2.30 GEL -> 0.09 GEL/kg).
   if (
-    quantity.unit === "100g" &&
-    quantity.standardUnits >= 100 &&
-    price / (quantity.standardUnits / 10) < 0.35
+    isSuspectedWholesalePerKgPricing({
+      name: context?.name,
+      size: context?.size,
+      price,
+      quantity,
+    })
   ) {
     return null;
   }
@@ -360,8 +405,13 @@ export function computeExactComparableUnitPrice(
 export function computeUnitPrice(
   price: number,
   quantity: ParsedQuantity | null,
+  context?: UnitPriceContext,
 ): UnitPrice | null {
-  const exactComparable = computeExactComparableUnitPrice(price, quantity);
+  const exactComparable = computeExactComparableUnitPrice(
+    price,
+    quantity,
+    context,
+  );
   if (exactComparable === null || !quantity) {
     return null;
   }

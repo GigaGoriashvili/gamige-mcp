@@ -77,6 +77,7 @@ export interface FormattedProduct {
   prices: StorePriceEntry[];
   storeCount?: number | null;
   priceConflicts?: PriceConflictSummary[];
+  pricePerKgSuspected?: boolean;
 }
 
 export interface CheapestByStoreEntry {
@@ -87,6 +88,7 @@ export interface CheapestByStoreEntry {
   price: number;
   oldPrice?: number;
   unitPrice?: string;
+  pricePerKgSuspected?: boolean;
 }
 
 export interface CompactStorePrice {
@@ -104,6 +106,7 @@ export interface CompactSearchProduct {
   barcode?: string;
   cheapestStore: StorePriceSummary | null;
   unitPrice?: string;
+  pricePerKgSuspected?: boolean;
   bestDiscount?: {
     store: string;
     price: number;
@@ -313,6 +316,7 @@ export interface FormattedMobilePackage {
 
 export interface FormattedMobileTariffsResult {
   generatedFor: string | null;
+  staleWarning?: string;
   operators: string[];
   currency: "GEL";
   count: number;

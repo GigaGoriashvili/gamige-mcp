@@ -495,4 +495,88 @@ describe("formatters", () => {
       unitPrice: "25.90 ₾/1ლ",
     });
   });
+
+  it("sets pricePerKgSuspected only for suspected wholesale bulk sacks in formatProduct and formatCompactSearchProduct", () => {
+    const suspected = formatProduct(
+      {
+        id: "jibe-oats-25kg",
+        name: "შვრიის ფანტელი 25კგ ხარშვის გარეშე (ტომარა=25კგ)",
+        size: "25 კგ",
+        prices: { Jibe: 1.7 },
+        slug: "jibe-oats",
+        storeType: "grocery",
+      },
+      "https://gamige.com",
+    );
+    expect(suspected.unitPrice).toBeNull();
+    expect(suspected.pricePerKgSuspected).toBe(true);
+    const compactSuspected = formatCompactSearchProduct(suspected);
+    expect(compactSuspected.unitPrice).toBeUndefined();
+    expect(compactSuspected.pricePerKgSuspected).toBe(true);
+
+    const normal = formatProduct(
+      {
+        id: "flour-25kg",
+        name: "ფქვილი 25კგ (ტომარა=25კგ)",
+        size: "25 კგ",
+        prices: { Jibe: 45 },
+        slug: "flour-25kg",
+        storeType: "grocery",
+      },
+      "https://gamige.com",
+    );
+    expect(normal.unitPrice).toEqual({
+      price: 0.18,
+      unit: "100g",
+      label: "0.18 ₾/100გრ",
+    });
+    expect("pricePerKgSuspected" in normal).toBe(false);
+    expect("pricePerKgSuspected" in formatCompactSearchProduct(normal)).toBe(false);
+  });
+
+  it("emits staleWarning on formatMobileTariffs only when generated_for is older than staleThresholdDays", () => {
+    const baseCards = [
+      {
+        category: "ინტერნეტი",
+        title: "4-7GB · 30 დღე",
+        validity: 30,
+        n: 1,
+        ops: [{ operator: "Silknet", name: "5GB", price: 7, spec: "5GB", best: true }],
+      },
+    ];
+    const fixedNow = () => Date.parse("2026-12-23T00:00:00Z");
+
+    // 189 days old (> 60) -> staleWarning populated
+    const stale = formatMobileTariffs(
+      { generated_for: "2026-06-17", operators: ["Silknet"], cards: baseCards },
+      {},
+      { now: fixedNow },
+    );
+    expect(stale.staleWarning).toBe(
+      "Upstream mobile tariff data was last updated on 2026-06-17 (189 days ago); verify current prices and package terms with the operator.",
+    );
+
+    // Exactly 60 days old (<= 60) -> staleWarning omitted
+    const fresh = formatMobileTariffs(
+      { generated_for: "2026-10-24", operators: ["Silknet"], cards: baseCards },
+      {},
+      { now: fixedNow },
+    );
+    expect("staleWarning" in fresh).toBe(false);
+
+    // Missing or unparseable generated_for -> staleWarning omitted
+    const missing = formatMobileTariffs(
+      { generated_for: "", operators: ["Silknet"], cards: baseCards },
+      {},
+      { now: fixedNow },
+    );
+    expect("staleWarning" in missing).toBe(false);
+
+    const unparseable = formatMobileTariffs(
+      { generated_for: "not-a-date", operators: ["Silknet"], cards: baseCards },
+      {},
+      { now: fixedNow },
+    );
+    expect("staleWarning" in unparseable).toBe(false);
+  });
 });
