@@ -310,8 +310,8 @@ async function main() {
     return `${names.length} tools`;
   });
 
-  // 4. list_stores (25 stores, Georgian canonical names)
-  await runCheck("list_stores (25 stores)", async () => {
+  // 4. list_stores (26 stores, Georgian canonical names)
+  await runCheck("list_stores (26 stores)", async () => {
     const res = await postRpc({
       jsonrpc: "2.0",
       id: nextId(),
@@ -319,8 +319,8 @@ async function main() {
       params: { name: "list_stores", arguments: {} },
     });
     const data = parseToolPayload(res, "list_stores");
-    if (data.count !== 25 || !Array.isArray(data.stores) || data.stores.length !== 25) {
-      throw new Error(`Expected 25 stores, got ${data.count}`);
+    if (data.count !== 26 || !Array.isArray(data.stores) || data.stores.length !== 26) {
+      throw new Error(`Expected 26 stores, got ${data.count}`);
     }
     const hasGeorgian = data.stores.some((s) => s.canonicalName === "ორი ნაბიჯი");
     if (!hasGeorgian) {
@@ -454,10 +454,10 @@ async function main() {
     if (data.found !== true) {
       throw new Error(`Expected barcode '${barcode}' to be found`);
     }
-    if (!Array.isArray(data.comparison?.stores) || data.comparison.stores.length === 0) {
-      throw new Error("Expected non-empty comparison.stores array");
+    if (!Array.isArray(data.stores) || data.stores.length === 0) {
+      throw new Error("Expected non-empty stores array");
     }
-    return `barcode=${barcode}, ${data.comparison.stores.length} stores`;
+    return `barcode=${barcode}, ${data.stores.length} stores`;
   });
 
   // 9. get_categories
