@@ -10,8 +10,14 @@ import {
 import { ImpexApiClient } from "../../src/client/impex-client.js";
 import {
   buildImpexProductUrl,
+  cleanImpexShortDescription,
+  computeIsOpenNowTbilisi,
+  extractImpexAtcCode,
+  haversineDistanceKm,
   makeImpexCompositeId,
   parseCompositeProductId,
+  parseImpexPrescriptionRequired,
+  projectImpexBranches,
   projectImpexProduct,
 } from "../../src/client/impex-types.js";
 import { AlertService } from "../../src/monitoring/alerts.js";
@@ -77,6 +83,12 @@ describe("impex-types helpers", () => {
       productForm: "ტაბლეტი",
       imageUrl: "https://static.myimpex.ge/img.jpg",
       generic: "comb. drug (Hydrochlorothiazide Irbesartan)",
+      dispensingGroup: null,
+      prescriptionRequired: null,
+      country: "თურქეთი",
+      isReferential: false,
+      pharmacotherapeuticGroup: null,
+      atcCode: null,
     });
 
     // 3-decimal rounding + inverted discountedPrice guard
@@ -573,5 +585,271 @@ describe("ImpexApiClient", () => {
     expect(commands.some((c) => c[0] === "EXPIRE")).toBe(false);
     expect(commands.some((c) => c[0] === "SET" && c[1] === "mcp:circuit:impex:open")).toBe(true);
     expect(commands.some((c) => c[0] === "DEL" && c[1] === "mcp:circuit:impex:failures")).toBe(true);
+  });
+});
+
+describe("Impex Phase 2 pharma metadata and branch helpers", () => {
+  it("parses dispensingGroup, brandName fallback, isReferential, shortDescription, and ATC codes (including Cyrillic homoglyphs)", () => {
+    expect(parseImpexPrescriptionRequired("I ჯგუფი")).toBe(true);
+    expect(parseImpexPrescriptionRequired("II ჯგუფი")).toBe(true);
+    expect(parseImpexPrescriptionRequired("III ჯგუფი")).toBe(false);
+    expect(parseImpexPrescriptionRequired("ურეცეპტო")).toBe(false);
+    expect(parseImpexPrescriptionRequired("რეცეპტით")).toBe(true);
+    expect(parseImpexPrescriptionRequired(null)).toBeNull();
+    expect(parseImpexPrescriptionRequired("უცნობი")).toBeNull();
+
+    expect(cleanImpexShortDescription("  <p>ვაზელინი&nbsp;კრემი</p>\r\n ")).toBe(
+      "ვაზელინი კრემი",
+    );
+    expect(cleanImpexShortDescription("a".repeat(310))?.length).toBe(300);
+    expect(cleanImpexShortDescription("a".repeat(310))?.endsWith("…")).toBe(true);
+    expect(cleanImpexShortDescription("  <br/>  ")).toBeNull();
+
+    // Standard Latin ATC
+    expect(
+      extractImpexAtcCode(
+        '<p class="cs95E872D0"><span>ათქ კოდი: C09DA04.</span></p>',
+      ),
+    ).toBe("C09DA04");
+    // Real live Ibuprofen Cyrillic homoglyphs (М, А, Е) + internal space
+    expect(
+      extractImpexAtcCode(
+        '<p><span class="cs1B16EEB5">ათქ კოდი М01А Е01.</span></p>',
+      ),
+    ).toBe("M01AE01");
+    expect(extractImpexAtcCode("ATC code - A10BA02")).toBe("A10BA02");
+    expect(extractImpexAtcCode("No ATC here at all")).toBeNull();
+
+    const projected = projectImpexProduct({
+      productId: 444966,
+      name: "Co-Irda 300/12.5 N28",
+      price: 15,
+      discountedPrice: 14.7,
+      isReferential: true,
+      brandName: null,
+      shortDescription: "  ანგიოტენზინ II ანტაგონისტები, კომბინაციები\r\n",
+      fullDescription: "<div>" + "x".repeat(60_000) + " ათქ კოდი: C09DA04.</div>",
+      productAttributes: [
+        { attributeId: 1, value: "თურქეთი", attribute: { name: "ქვეყანა" } },
+        { attributeId: 3, value: "Nobel", attribute: { name: "ბრენდი" } },
+        { attributeId: 5, value: "Irbesartan", attribute: { name: "ჯენერიკი" } },
+        { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+      ],
+    });
+    expect(projected).toMatchObject({
+      brandName: "Nobel",
+      generic: "Irbesartan",
+      dispensingGroup: "II ჯგუფი",
+      prescriptionRequired: true,
+      country: "თურქეთი",
+      isReferential: true,
+      pharmacotherapeuticGroup: "ანგიოტენზინ II ანტაგონისტები, კომბინაციები",
+      atcCode: "C09DA04",
+    });
+    expect("fullDescription" in projected!).toBe(false);
+    expect("shortDescription" in projected!).toBe(false);
+  });
+
+  it("projects slim Impex branches, filters invalid/null-island coords, deduplicates IDs, and computes Haversine & Tbilisi open status", () => {
+    const branches = projectImpexBranches([
+      {
+        id: 97,
+        name: "აფთიაქი N45 (ბორჯომი)",
+        branchAddress: "ქ. ბორჯომი, მესხეთის ქ. №4",
+        city: "ბორჯომი",
+        regionName: "სამცხე-ჯავახეთი",
+        latitude: 41.839553,
+        longitude: 43.379027,
+        officeHours: "9:00-22:30",
+        is24Hour: false,
+        isActive: true,
+        phone: "577053689",
+        thumbnail: "https://static.myimpex.ge/branches/huge.jpeg",
+      },
+      // Duplicate id -> ignored
+      {
+        id: 97,
+        name: "Duplicate",
+        latitude: 41.8,
+        longitude: 43.3,
+      },
+      // Null island (0, 0) -> dropped
+      { id: 100, name: "Zero", latitude: 0, longitude: 0 },
+      // Missing coords -> dropped
+      { id: 101, name: "Missing", latitude: null, longitude: 44.8 },
+    ]);
+
+    expect(branches).toEqual([
+      {
+        id: 97,
+        name: "აფთიაქი N45 (ბორჯომი)",
+        address: "ქ. ბორჯომი, მესხეთის ქ. №4",
+        city: "ბორჯომი",
+        region: "სამცხე-ჯავახეთი",
+        lat: 41.839553,
+        lng: 43.379027,
+        officeHours: "9:00-22:30",
+        is24Hour: false,
+        phone: "577053689",
+        isActive: true,
+      },
+    ]);
+    expect(projectImpexBranches({ not: "array" })).toEqual([]);
+
+    // Bakuriani -> Borjomi is ~16.19 km
+    const bakurianiToBorjomi = haversineDistanceKm(41.749, 43.532, 41.839553, 43.379027);
+    expect(bakurianiToBorjomi).toBeGreaterThan(15.5);
+    expect(bakurianiToBorjomi).toBeLessThan(17);
+
+    // Asia/Tbilisi is UTC+4 (no DST)
+    const tbilisi0900 = Date.parse("2026-12-26T05:00:00Z"); // 09:00 GET
+    const tbilisi0859 = Date.parse("2026-12-26T04:59:00Z"); // 08:59 GET
+    const tbilisi2200 = Date.parse("2026-12-26T18:00:00Z"); // 22:00 GET
+    const tbilisi0100 = Date.parse("2026-12-25T21:00:00Z"); // 01:00 GET
+
+    expect(computeIsOpenNowTbilisi("9:00-22:00", false, tbilisi0900)).toBe(true);
+    expect(computeIsOpenNowTbilisi("9:00-22:00", false, tbilisi0859)).toBe(false);
+    expect(computeIsOpenNowTbilisi("9:00-22:00", false, tbilisi2200)).toBe(false);
+    expect(computeIsOpenNowTbilisi("22:00-02:00", false, tbilisi0100)).toBe(true);
+    expect(computeIsOpenNowTbilisi("22:00-02:00", false, tbilisi0900)).toBe(false);
+    expect(computeIsOpenNowTbilisi(null, true, tbilisi0100)).toBe(true);
+    expect(computeIsOpenNowTbilisi("24/7", false, tbilisi0100)).toBe(true);
+    expect(computeIsOpenNowTbilisi("daily", false, tbilisi0900)).toBeUndefined();
+    expect(computeIsOpenNowTbilisi(null, false, tbilisi0900)).toBeUndefined();
+  });
+
+  it("caches slim branches from getAllBranches, alerts on drift, and falls back to stale cache when circuit opens", async () => {
+    let clock = 10_000_000;
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const alertService = new AlertService({
+      config: {
+        resendApiKey: "re_test",
+        to: ["a@example.com"],
+        from: "Gamige Alerts <onboarding@resend.dev>",
+        cooldownSeconds: 60,
+      },
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(jsonResp({ id: "1" })),
+    });
+    const notifySpy = vi.spyOn(alertService, "notify");
+
+    const cache = new InMemoryCacheStore({
+      defaultTtlMs: 1_000,
+      staleRetentionMs: 600_000,
+      now: () => clock,
+    });
+    const cacheSetSpy = vi.spyOn(cache, "set");
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResp([
+          {
+            id: 52,
+            name: "აფთიაქი N68",
+            branchAddress: "მარჯანიშვილის 33",
+            latitude: 41.710502,
+            longitude: 44.799738,
+            officeHours: "9:00-22:00",
+            phone: "577045871",
+            thumbnail: "https://static.myimpex.ge/thumb.jpg",
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(new Response("err", { status: 503 }))
+      .mockResolvedValueOnce(jsonResp({ notAnArray: true }));
+
+    const client = new ImpexApiClient({
+      cache,
+      alertService,
+      circuitBreakerFailureThreshold: 1,
+      circuitBreakerOpenMs: 60_000,
+      now: () => clock,
+      fetchFn: fetchMock,
+    });
+
+    const first = await client.getAllBranches();
+    const second = await client.getAllBranches();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]![0])).toBe(
+      "https://ecom-back.myimpex.ge/Api/Branches/GetAll",
+    );
+    expect(first).toEqual(second);
+    const cachedSerialized = JSON.stringify(cacheSetSpy.mock.calls[0]![1]);
+    expect(cachedSerialized).not.toContain("thumbnail");
+
+    // Advance past 4h branch TTL but still within staleRetentionMs
+    clock += 14_400_001;
+    const stale = await client.getAllBranches();
+    expect(stale[0]?.id).toBe(52);
+    expect(
+      notifySpy.mock.calls.some((c) => c[0].dedupeKey === "impex:circuit_open"),
+    ).toBe(true);
+
+    // After circuit window reopens, drift payload triggers schema_drift:branches alert
+    clock += 60_001;
+    await client.getAllBranches();
+    expect(
+      notifySpy.mock.calls.some((c) => c[0].dedupeKey === "impex:schema_drift:branches"),
+    ).toBe(true);
+    warnSpy.mockRestore();
+  });
+
+  it("handles getProductInStockBranches non-numeric short-circuit, caching, 404 negative cache, and schema drift", async () => {
+    const alertService = new AlertService({
+      config: {
+        resendApiKey: "re_test",
+        to: ["a@example.com"],
+        from: "Gamige Alerts <onboarding@resend.dev>",
+        cooldownSeconds: 60,
+      },
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(jsonResp({ id: "1" })),
+    });
+    const notifySpy = vi.spyOn(alertService, "notify");
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResp([
+          {
+            id: 52,
+            name: "N68",
+            latitude: 41.710502,
+            longitude: 44.799738,
+            officeHours: "9:00-22:00",
+          },
+        ]),
+      )
+      .mockResolvedValueOnce(jsonResp({ status: 404 }, 404))
+      .mockResolvedValueOnce(jsonResp({ wrong: true }));
+
+    const client = new ImpexApiClient({
+      cache: new InMemoryCacheStore(),
+      alertService,
+      circuitBreakerFailureThreshold: 1,
+      fetchFn: fetchMock,
+    });
+
+    expect(await client.getProductInStockBranches("abc")).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const s1 = await client.getProductInStockBranches(444966);
+    const s2 = await client.getProductInStockBranches("444966");
+    expect(s1).toEqual(s2);
+    expect(s1).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // 404 caches [] negatively without alerting or tripping circuit
+    expect(await client.getProductInStockBranches(999999)).toEqual([]);
+    expect(await client.getProductInStockBranches(999999)).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(notifySpy).not.toHaveBeenCalled();
+
+    // Schema drift alert
+    expect(await client.getProductInStockBranches(12345)).toEqual([]);
+    expect(
+      notifySpy.mock.calls.some(
+        (c) => c[0].dedupeKey === "impex:schema_drift:stock_branches",
+      ),
+    ).toBe(true);
   });
 });

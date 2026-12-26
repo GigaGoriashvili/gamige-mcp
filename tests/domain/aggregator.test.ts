@@ -3231,6 +3231,12 @@ describe("Impex integration", () => {
       productForm: overrides.productForm ?? null,
       imageUrl: null,
       generic: null,
+      dispensingGroup: null,
+      prescriptionRequired: null,
+      country: null,
+      isReferential: false,
+      pharmacotherapeuticGroup: null,
+      atcCode: null,
     });
 
     // Distinct dosage forms in name
@@ -3425,5 +3431,133 @@ describe("Impex integration", () => {
         ["დიკლოფენაკი"],
       ),
     ).toEqual({ score: 1, matchedAllTokens: true });
+  });
+
+  it("attaches search-level and detail-level pharmacyMeta on Impex products and omits it when empty or non-Impex", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          {
+            id: "g-ibu",
+            name: "კო-ირდა 150მგ 28 ტაბ",
+            prices: { Aversi: 9.99 },
+            storeType: "pharmacy",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "კო-ირდა", page: 1, hasMore: false, items: [] }),
+    );
+    const impexFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/Products/Get/444966")) {
+        return jsonResp({
+          productId: 444966,
+          name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28",
+          price: 15,
+          discountedPrice: 14.7,
+          inStock: true,
+          isReferential: true,
+          shortDescription: "ანგიოტენზინ II ანტაგონისტები, კომბინაციები",
+          fullDescription: "<p>ათქ კოდი: C09DA04.</p>",
+          productAttributes: [
+            { attributeId: 1, value: "თურქეთი", attribute: { name: "ქვეყანა" } },
+            { attributeId: 5, value: "Irbesartan", attribute: { name: "ჯენერიკი" } },
+            { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+          ],
+        });
+      }
+      return jsonResp({
+        products: [
+          {
+            productId: 444966,
+            name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28",
+            price: 15,
+            discountedPrice: 14.7,
+            inStock: true,
+            isReferential: false,
+            shortDescription: "should not appear in search",
+            fullDescription: "<p>ათქ კოდი: C09DA04.</p>",
+            productAttributes: [
+              { attributeId: 1, value: "თურქეთი", attribute: { name: "ქვეყანა" } },
+              { attributeId: 5, value: "Irbesartan", attribute: { name: "ჯენერიკი" } },
+              { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+            ],
+          },
+          {
+            productId: 444967,
+            name: "Co-Irda Plain Cosmetic",
+            price: 9.0,
+            discountedPrice: 9.0,
+            inStock: true,
+            isReferential: false,
+            productAttributes: [],
+          },
+        ],
+        totalCount: 2,
+        pageNumber: 1,
+        pageSize: 60,
+        totalPages: 1,
+      });
+    });
+
+    const agg = createThreeSourceAggregator(gamigeFetch, dazogeFetch, impexFetch);
+
+    const search = await agg.searchProducts({ q: "კო-ირდა", storeType: "pharmacy" });
+    const withMeta = search.results.find((r) => r.id === "impex:444966")!;
+    const withoutMeta = search.results.find((r) => r.id === "impex:444967")!;
+    const gamigeItem = search.results.find((r) => r.id === "g-ibu")!;
+
+    expect(withMeta.pharmacyMeta).toEqual({
+      generic: "Irbesartan",
+      dispensingGroup: "II ჯგუფი",
+      prescriptionRequired: true,
+      country: "თურქეთი",
+    });
+    expect("isReferential" in withMeta.pharmacyMeta!).toBe(false);
+    expect("pharmacotherapeuticGroup" in withMeta.pharmacyMeta!).toBe(false);
+    expect("atcCode" in withMeta.pharmacyMeta!).toBe(false);
+    expect("pharmacyMeta" in withoutMeta).toBe(false);
+    expect("pharmacyMeta" in gamigeItem).toBe(false);
+
+    const cmp = await agg.compareProductPrices("impex:444966");
+    expect(cmp.product.pharmacyMeta).toEqual({
+      generic: "Irbesartan",
+      dispensingGroup: "II ჯგუფი",
+      prescriptionRequired: true,
+      country: "თურქეთი",
+      isReferential: true,
+      pharmacotherapeuticGroup: "ანგიოტენზინ II ანტაგონისტები, კომბინაციები",
+      atcCode: "C09DA04",
+    });
+
+    // Safe handling of legacy Phase 1 cached ImpexProductDto lacking new optional properties
+    const legacyAgg = createThreeSourceAggregator(
+      gamigeFetch,
+      dazogeFetch,
+      vi.fn<typeof fetch>(),
+    );
+    const legacyClient = (legacyAgg as unknown as { impexClient: ImpexApiClient }).impexClient;
+    vi.spyOn(legacyClient, "getProduct").mockResolvedValueOnce({
+      productId: 123,
+      name: "Legacy Drug",
+      price: 5,
+      discountedPrice: 5,
+      discountPercent: 0,
+      inStock: true,
+      categoryName: null,
+      brandName: null,
+      partialUnit: false,
+      quantityInPackage: null,
+      productForm: null,
+      imageUrl: null,
+      generic: "Ibuprofen",
+    } as unknown as Awaited<ReturnType<ImpexApiClient["getProduct"]>>);
+    const legacyCmp = await legacyAgg.compareProductPrices("impex:123");
+    expect(legacyCmp.product.pharmacyMeta).toEqual({ generic: "Ibuprofen" });
   });
 });

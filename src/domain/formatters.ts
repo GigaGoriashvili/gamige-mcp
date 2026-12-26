@@ -1,3 +1,9 @@
+import {
+  computeIsOpenNowTbilisi,
+  haversineDistanceKm,
+  IMPEX_CANONICAL_STORE,
+  type ImpexBranchDto,
+} from "../client/impex-types.js";
 import type {
   GamigeBranchEntry,
   GamigeCompareResponse,
@@ -264,6 +270,9 @@ export function formatCompactSearchProduct(
   if (product.priceConflicts && product.priceConflicts.length > 0) {
     compact.priceConflicts = product.priceConflicts;
   }
+  if (product.pharmacyMeta) {
+    compact.pharmacyMeta = product.pharmacyMeta;
+  }
 
   return compact;
 }
@@ -281,7 +290,16 @@ export function formatCompactDiscountProduct(
 function buildCompactCompareProduct(
   product: Pick<
     FormattedCompareResult["product"],
-    "id" | "name" | "size" | "category" | "storeType" | "barcode" | "url" | "urls" | "sources"
+    | "id"
+    | "name"
+    | "size"
+    | "category"
+    | "storeType"
+    | "barcode"
+    | "url"
+    | "urls"
+    | "sources"
+    | "pharmacyMeta"
   >,
 ): CompactCompareProduct {
   const compact: CompactCompareProduct = {
@@ -302,6 +320,9 @@ function buildCompactCompareProduct(
   }
   if (product.barcode) {
     compact.barcode = product.barcode;
+  }
+  if (product.pharmacyMeta) {
+    compact.pharmacyMeta = product.pharmacyMeta;
   }
   return compact;
 }
@@ -407,6 +428,9 @@ export function formatCompactBarcodeResult(
         : {}),
       ...(compactCmp.product.barcode === undefined && product.barcode
         ? { barcode: product.barcode }
+        : {}),
+      ...(compactCmp.product.pharmacyMeta === undefined && product.pharmacyMeta
+        ? { pharmacyMeta: product.pharmacyMeta }
         : {}),
     };
     base.product = mergedProduct;
@@ -989,4 +1013,73 @@ export function formatBranches(branches: GamigeBranchEntry[]): FormattedBranch[]
       kind: branch.kind?.trim() ? branch.kind.trim() : null,
       fuels: Array.isArray(branch.fuels) ? branch.fuels : null,
     }));
+}
+
+export function formatImpexBranches(
+  branches: readonly ImpexBranchDto[],
+  origin: { lat: number; lng: number },
+  options: { limit?: number; inStock?: boolean; nowMs?: number } = {},
+): FormattedBranch[] {
+  const nowMs = options.nowMs ?? Date.now();
+  const formatted: FormattedBranch[] = [];
+
+  for (const branch of branches) {
+    if (branch.isActive === false) {
+      continue;
+    }
+    if (
+      !Number.isFinite(branch.lat) ||
+      !Number.isFinite(branch.lng)
+    ) {
+      continue;
+    }
+
+    const distanceKm = roundMoney(
+      haversineDistanceKm(origin.lat, origin.lng, branch.lat, branch.lng),
+    );
+    const isOpenNow = computeIsOpenNowTbilisi(
+      branch.officeHours,
+      branch.is24Hour,
+      nowMs,
+    );
+
+    const entry: FormattedBranch = {
+      store: IMPEX_CANONICAL_STORE,
+      name: branch.name,
+      address: branch.address,
+      lat: branch.lat,
+      lng: branch.lng,
+      distanceKm,
+      kind: "store",
+      fuels: null,
+      source: "impex",
+    };
+
+    if (branch.officeHours) {
+      entry.officeHours = branch.officeHours;
+    }
+    if (branch.phone) {
+      entry.phone = branch.phone;
+    }
+    if (typeof isOpenNow === "boolean") {
+      entry.isOpenNow = isOpenNow;
+    }
+    if (branch.is24Hour) {
+      entry.is24Hour = true;
+    }
+    if (options.inStock === true) {
+      entry.inStock = true;
+    }
+
+    formatted.push(entry);
+  }
+
+  formatted.sort(
+    (a, b) => a.distanceKm - b.distanceKm || a.name.localeCompare(b.name, "ka"),
+  );
+
+  if (options.limit !== undefined) {
+    return formatted.slice(0, options.limit);
+  }
+  return formatted;
 }

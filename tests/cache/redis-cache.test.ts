@@ -268,4 +268,40 @@ describe("TieredRedisCacheStore", () => {
     expect(JSON.parse(body[2]!).expiresAt).toBe(nowMs + 900_000);
     expect(body[4]).toBe("4500000");
   });
+
+  it("skips L2 Redis write for empty impex branch/stock arrays and persists non-empty with exact TTLs", async () => {
+    const nowMs = 1_700_000_000_000;
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => jsonResp({ result: "OK" }));
+    const l1 = new InMemoryCacheStore({ defaultTtlMs: 60_000, now: () => nowMs });
+    const cache = new TieredRedisCacheStore({
+      l1,
+      redis: { url: "https://redis.example.com", token: "tok" },
+      fetchFn: fetchMock,
+      now: () => nowMs,
+    });
+
+    await cache.set("impex:branches:all", [], 60_000);
+    await cache.set("impex:stock:999999999", [], 60_000);
+    await cache.flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await l1.get("impex:branches:all")).toEqual([]);
+    expect(await l1.get("impex:stock:999999999")).toEqual([]);
+
+    await cache.set("impex:branches:all", [{ id: 52, name: "N68" }], 14_400_000);
+    await cache.set("impex:stock:444966", [{ id: 52, name: "N68" }], 180_000);
+    await cache.flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    const body1 = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as string[];
+    expect(body1[1]).toBe("mcp:cache:impex:branches:all");
+    expect(JSON.parse(body1[2]!).expiresAt).toBe(nowMs + 14_400_000);
+    expect(body1[4]).toBe(String(14_400_000 + 3_600_000));
+
+    const body2 = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body)) as string[];
+    expect(body2[1]).toBe("mcp:cache:impex:stock:444966");
+    expect(JSON.parse(body2[2]!).expiresAt).toBe(nowMs + 180_000);
+    expect(body2[4]).toBe(String(180_000 + 3_600_000));
+  });
 });

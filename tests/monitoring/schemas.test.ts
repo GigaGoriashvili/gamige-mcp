@@ -8,6 +8,7 @@ import {
   GamigeMobileOperatorsResponseSchema,
   GamigeSearchResponseSchema,
   hasSuspiciousDazogeFloatPrices,
+  ImpexBranchesResponseSchema,
   ImpexProductDetailSchema,
   ImpexSearchResponseSchema,
   validateUpstreamSchema,
@@ -151,5 +152,45 @@ describe("upstream schemas", () => {
     if (!drift.ok) {
       expect(drift.issues[0]).toContain("products");
     }
+  });
+
+  it("validates Impex branch array responses and detects drift", () => {
+    expect(validateUpstreamSchema(ImpexBranchesResponseSchema, [])).toEqual({ ok: true });
+    expect(
+      validateUpstreamSchema(ImpexBranchesResponseSchema, [
+        {
+          id: 52,
+          name: "აფთიაქი N68 (მარჯანიშვილი)",
+          branchAddress: "33 კოტე მარჯანიშვილის ქუჩა",
+          city: "ჩუღურეთი",
+          regionName: "თბილისი",
+          latitude: 41.710502,
+          longitude: 44.799738,
+          officeHours: "9:00-22:00",
+          is24Hour: false,
+          isActive: true,
+          isOpenNow: true,
+          phone: "577045871",
+          thumbnail: "https://static.myimpex.ge/thumb.jpg",
+          extraField: 1,
+        },
+      ]),
+    ).toEqual({ ok: true });
+
+    const notArray = validateUpstreamSchema(ImpexBranchesResponseSchema, { branches: [] });
+    expect(notArray.ok).toBe(false);
+
+    const missingLat = validateUpstreamSchema(ImpexBranchesResponseSchema, [
+      { id: 1, name: "Branch", longitude: 44.8 },
+    ]);
+    expect(missingLat.ok).toBe(false);
+    if (!missingLat.ok) {
+      expect(missingLat.issues[0]).toContain("latitude");
+    }
+
+    const renamed = validateUpstreamSchema(ImpexBranchesResponseSchema, [
+      { branchId: 1, title: "Branch", lat: 41.7, lng: 44.8 },
+    ]);
+    expect(renamed.ok).toBe(false);
   });
 });

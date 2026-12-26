@@ -59,6 +59,16 @@ export interface BestDiscount {
   discountPercent: number;
 }
 
+export interface PharmacyMetadata {
+  generic?: string;
+  dispensingGroup?: string;
+  prescriptionRequired?: boolean;
+  country?: string;
+  isReferential?: boolean;
+  pharmacotherapeuticGroup?: string;
+  atcCode?: string;
+}
+
 export interface FormattedProduct {
   id: string;
   name: string;
@@ -80,6 +90,7 @@ export interface FormattedProduct {
   storeCount?: number | null;
   priceConflicts?: PriceConflictSummary[];
   pricePerKgSuspected?: boolean;
+  pharmacyMeta?: PharmacyMetadata;
 }
 
 export interface CheapestByStoreEntry {
@@ -120,6 +131,7 @@ export interface CompactSearchProduct {
   prices: CompactStorePrice[];
   url: string;
   sources: DataSource[];
+  pharmacyMeta?: PharmacyMetadata;
 }
 
 export interface CompactDiscountProduct extends CompactSearchProduct {
@@ -136,6 +148,7 @@ export interface CompactCompareProduct {
   url: string;
   urls: ProductUrls;
   sources: DataSource[];
+  pharmacyMeta?: PharmacyMetadata;
 }
 
 export interface CompactCompareStore {
@@ -193,6 +206,7 @@ export interface FormattedCompareResult {
     sources: DataSource[];
     image: string | null;
     priceTrend: string | null;
+    pharmacyMeta?: PharmacyMetadata;
   };
   currency: "GEL";
   bestPrice: StorePriceSummary | null;
@@ -348,4 +362,10 @@ export interface FormattedBranch {
   distanceKm: number;
   kind: string | null;
   fuels: unknown[] | null;
+  officeHours?: string;
+  phone?: string;
+  isOpenNow?: boolean;
+  is24Hour?: boolean;
+  inStock?: boolean;
+  source?: DataSource;
 }

@@ -147,6 +147,8 @@ export const ImpexProductDetailSchema = z
     productForm: z.string().nullable().optional(),
     productImages: z.array(ImpexProductImageSchema).nullable().optional(),
     productAttributes: z.array(ImpexProductAttributeSchema).nullable().optional(),
+    shortDescription: z.string().nullable().optional(),
+    fullDescription: z.string().nullable().optional(),
   })
   .passthrough();
 
@@ -159,6 +161,26 @@ export const ImpexSearchResponseSchema = z
     totalPages: z.number().optional(),
   })
   .passthrough();
+
+export const ImpexBranchSchema = z
+  .object({
+    id: z.number(),
+    name: z.string(),
+    branchAddress: z.string().nullable().optional(),
+    city: z.string().nullable().optional(),
+    regionName: z.string().nullable().optional(),
+    districtName: z.string().nullable().optional(),
+    latitude: z.number().nullable(),
+    longitude: z.number().nullable(),
+    officeHours: z.string().nullable().optional(),
+    is24Hour: z.boolean().optional(),
+    isActive: z.boolean().optional(),
+    isOpenNow: z.boolean().optional(),
+    phone: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+export const ImpexBranchesResponseSchema = z.array(ImpexBranchSchema);
 
 export type SchemaValidationResult =
   | { ok: true }

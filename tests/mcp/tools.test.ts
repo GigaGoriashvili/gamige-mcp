@@ -892,4 +892,298 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       url: "https://myimpex.ge/product/444966",
     });
   });
+
+  it("supports Impex branches, 4-way routing, merging, graceful degradation, and live per-branch stock via product_id", async () => {
+    const sampleImpexBranches = [
+      {
+        id: 52,
+        name: "აფთიაქი N68 (მარჯანიშვილი)",
+        branchAddress: "მარჯანიშვილის 33",
+        city: "თბილისი",
+        regionName: "თბილისი",
+        latitude: 41.710502,
+        longitude: 44.799738,
+        officeHours: "9:00-22:00",
+        is24Hour: false,
+        isActive: true,
+        phone: "577045871",
+      },
+      {
+        id: 97,
+        name: "აფთიაქი N45 (ბორჯომი)",
+        branchAddress: "მესხეთის 4",
+        city: "ბორჯომი",
+        regionName: "სამცხე-ჯავახეთი",
+        latitude: 41.839553,
+        longitude: 43.379027,
+        officeHours: "9:00-22:30",
+        is24Hour: false,
+        isActive: true,
+        phone: "577053689",
+      },
+    ];
+
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("kind=fuel")) {
+        return jsonResp({
+          branches: [
+            { store: "Wissol", name: "Wissol", lat: 41.71, lng: 44.82, address: "Fuel St", kind: "fuel", distanceKm: 0.9 },
+          ],
+        });
+      }
+      return jsonResp({
+        branches: [
+          { store: "SPAR", name: "SPAR Close", lat: 41.716, lng: 44.828, address: "Close St", distanceKm: 1.2 },
+          { store: "PSP", name: "PSP Far", lat: 41.72, lng: 44.83, address: "Far St", distanceKm: 3.8 },
+        ],
+      });
+    });
+
+    const impexFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/Branches/GetAll")) {
+        return jsonResp(sampleImpexBranches);
+      }
+      if (url.includes("/Inventories/GetBranchesWithProductInStock/444966")) {
+        return jsonResp([sampleImpexBranches[0]]);
+      }
+      if (url.includes("/Inventories/GetBranchesWithProductInStock/999999")) {
+        return jsonResp([]);
+      }
+      return jsonResp([]);
+    });
+
+    const { mcpClient } = await setup(gamigeFetch, undefined, impexFetch);
+
+    // Description truthfully reflects multi-source branch & stock support when Impex is enabled
+    const { tools } = await mcpClient.listTools();
+    const branchTool = tools.find((t) => t.name === "find_nearest_branches");
+    expect(branchTool?.description).toContain("myimpex.ge");
+    expect(branchTool?.description).toContain("product_id");
+    expect(branchTool?.description).not.toContain("exclusively from gamige.com");
+
+    // 1. Impex-only store filter ("Impex" alias) skips gamige
+    gamigeFetch.mockClear();
+    impexFetch.mockClear();
+    const impexOnly = parseToolJson(
+      await mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, store: "Impex", limit: 2 },
+      }),
+    );
+    expect(gamigeFetch).not.toHaveBeenCalled();
+    expect(impexOnly.sourceStatus).toEqual({ gamige: "skipped", impex: "ok" });
+    const impexBranches = impexOnly.branches as Array<Record<string, unknown>>;
+    expect(impexBranches[0]).toMatchObject({
+      store: "იმპექსი",
+      name: "აფთიაქი N68 (მარჯანიშვილი)",
+      officeHours: "9:00-22:00",
+      phone: "577045871",
+      source: "impex",
+    });
+    expect(typeof impexBranches[0]?.isOpenNow).toBe("boolean");
+
+    // 2. Fuel and non-Impex store skip Impex
+    gamigeFetch.mockClear();
+    impexFetch.mockClear();
+    const fuelRes = parseToolJson(
+      await mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, kind: "fuel" },
+      }),
+    );
+    expect(impexFetch).not.toHaveBeenCalled();
+    expect(fuelRes.sourceStatus).toEqual({ gamige: "ok", impex: "skipped" });
+
+    const sparRes = parseToolJson(
+      await mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, store: "SPAR" },
+      }),
+    );
+    expect(impexFetch).not.toHaveBeenCalled();
+    expect(sparRes.sourceStatus).toEqual({ gamige: "ok", impex: "skipped" });
+
+    // 3. Merged store lookup queries both in parallel, sorts by distance, slices to limit
+    gamigeFetch.mockClear();
+    impexFetch.mockClear();
+    const merged = parseToolJson(
+      await mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, kind: "store", limit: 3 },
+      }),
+    );
+    expect(gamigeFetch).toHaveBeenCalledTimes(1);
+    expect(impexFetch).toHaveBeenCalledTimes(1);
+    expect(merged.sources).toEqual(["gamige", "impex"]);
+    expect(merged.sourceStatus).toEqual({ gamige: "ok", impex: "ok" });
+    const mergedBranches = merged.branches as Array<{ store: string; distanceKm: number }>;
+    expect(mergedBranches).toHaveLength(3);
+    expect(mergedBranches.map((b) => b.store)).toEqual(["სპარი", "იმპექსი", "პსპ"]);
+    expect(mergedBranches[0]!.distanceKm).toBeLessThanOrEqual(mergedBranches[1]!.distanceKm);
+    expect(mergedBranches[1]!.distanceKm).toBeLessThanOrEqual(mergedBranches[2]!.distanceKm);
+
+    // 4. Live per-branch stock by composite product_id and bare numeric ID with store='იმპექსი'
+    gamigeFetch.mockClear();
+    const stock = parseToolJson(
+      await mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, product_id: "impex:444966", limit: 5 },
+      }),
+    );
+    expect(gamigeFetch).not.toHaveBeenCalled();
+    expect(stock.totalInStockBranches).toBe(1);
+    expect((stock.branches as Array<Record<string, unknown>>)[0]?.inStock).toBe(true);
+
+    const stockBare = parseToolJson(
+      await mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, store: "იმპექსი", product_id: "444966" },
+      }),
+    );
+    expect(stockBare.totalInStockBranches).toBe(1);
+
+    // Empty stock array includes helpful note
+    const emptyStock = parseToolJson(
+      await mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, product_id: "impex:999999" },
+      }),
+    );
+    expect(emptyStock.count).toBe(0);
+    expect(String(emptyStock.note)).toContain("impex:999999");
+
+    // Non-Impex product_id returns clear non-crash error
+    const nonImpex = await mcpClient.callTool({
+      name: "find_nearest_branches",
+      arguments: { lat: 41.7151, lng: 44.8271, product_id: "dazoge:123" },
+    });
+    expect(nonImpex.isError).toBe(true);
+    expect(String(parseToolJson(nonImpex).error)).toContain("impex:<id>");
+    expect(String(parseToolJson(nonImpex).error)).toContain("იმპექსი");
+
+    // 5. Graceful degradation when either upstream fails during merged lookup
+    const degradedImpex = await setup(
+      gamigeFetch,
+      undefined,
+      vi.fn<typeof fetch>().mockResolvedValue(new Response("err", { status: 503 })),
+    );
+    const gamigeSurvives = parseToolJson(
+      await degradedImpex.mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271 },
+      }),
+    );
+    expect(gamigeSurvives.sourceStatus).toEqual({ gamige: "ok", impex: "error" });
+    expect((gamigeSurvives.warnings as string[])[0]).toContain("myimpex.ge");
+    expect((gamigeSurvives.branches as unknown[]).length).toBeGreaterThan(0);
+
+    const degradedGamige = await setup(
+      vi.fn<typeof fetch>().mockResolvedValue(new Response("err", { status: 503 })),
+      undefined,
+      impexFetch,
+    );
+    const impexSurvives = parseToolJson(
+      await degradedGamige.mcpClient.callTool({
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271 },
+      }),
+    );
+    expect(impexSurvives.sourceStatus).toEqual({ gamige: "error", impex: "ok" });
+    expect((impexSurvives.warnings as string[])[0]).toContain("gamige.com");
+    expect((impexSurvives.branches as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  it("exposes structured pharmacyMeta on Impex search_products and compare_product_prices while leaving Gamige untouched", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          { id: "g1", name: "კო-ირდა 150მგ 28 ტაბ", prices: { Aversi: 9.99 }, storeType: "pharmacy" },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "კო-ირდა", page: 1, hasMore: false, items: [] }),
+    );
+    const impexFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      if (String(input).includes("/Products/Get/444966")) {
+        return jsonResp({
+          productId: 444966,
+          name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28",
+          price: 15,
+          discountedPrice: 14.7,
+          inStock: true,
+          isReferential: true,
+          shortDescription: "ანგიოტენზინ II ანტაგონისტები, კომბინაციები",
+          fullDescription: "<p>ათქ კოდი: C09DA04.</p>",
+          productAttributes: [
+            { attributeId: 1, value: "თურქეთი", attribute: { name: "ქვეყანა" } },
+            { attributeId: 5, value: "Irbesartan", attribute: { name: "ჯენერიკი" } },
+            { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+          ],
+        });
+      }
+      return jsonResp({
+        products: [
+          {
+            productId: 444966,
+            name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28",
+            price: 15,
+            discountedPrice: 14.7,
+            inStock: true,
+            isReferential: true,
+            productAttributes: [
+              { attributeId: 1, value: "თურქეთი", attribute: { name: "ქვეყანა" } },
+              { attributeId: 5, value: "Irbesartan", attribute: { name: "ჯენერიკი" } },
+              { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+            ],
+          },
+        ],
+        totalCount: 1,
+        pageNumber: 1,
+        pageSize: 60,
+        totalPages: 1,
+      });
+    });
+
+    const { mcpClient } = await setup(gamigeFetch, dazogeFetch, impexFetch);
+
+    const search = parseToolJson(
+      await mcpClient.callTool({
+        name: "search_products",
+        arguments: { q: "კო-ირდა", store_type: "pharmacy" },
+      }),
+    );
+    const results = search.results as Array<Record<string, unknown>>;
+    const impexItem = results.find((r) => r.id === "impex:444966")!;
+    const gamigeItem = results.find((r) => r.id === "g1")!;
+    expect(impexItem.pharmacyMeta).toEqual({
+      generic: "Irbesartan",
+      dispensingGroup: "II ჯგუფი",
+      prescriptionRequired: true,
+      country: "თურქეთი",
+      isReferential: true,
+    });
+    expect("pharmacyMeta" in gamigeItem).toBe(false);
+
+    const compare = parseToolJson(
+      await mcpClient.callTool({
+        name: "compare_product_prices",
+        arguments: { product_id: "impex:444966" },
+      }),
+    );
+    expect((compare.product as Record<string, unknown>).pharmacyMeta).toEqual({
+      generic: "Irbesartan",
+      dispensingGroup: "II ჯგუფი",
+      prescriptionRequired: true,
+      country: "თურქეთი",
+      isReferential: true,
+      pharmacotherapeuticGroup: "ანგიოტენზინ II ანტაგონისტები, კომბინაციები",
+      atcCode: "C09DA04",
+    });
+  });
 });

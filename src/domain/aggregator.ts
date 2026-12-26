@@ -59,6 +59,7 @@ import type {
   FormattedCompareResult,
   FormattedProduct,
   NormalizedNutritionAnalysis,
+  PharmacyMetadata,
   PriceConflictSummary,
   PriceSpread,
   ProductUrls,
@@ -1296,6 +1297,37 @@ function rawOfferFromImpexProduct(
   };
 }
 
+function buildImpexPharmacyMeta(
+  product: ImpexProductDto,
+  options: { includeDetail?: boolean } = {},
+): PharmacyMetadata | undefined {
+  const meta: PharmacyMetadata = {};
+  if (product.generic) {
+    meta.generic = product.generic;
+  }
+  if (product.dispensingGroup) {
+    meta.dispensingGroup = product.dispensingGroup;
+  }
+  if (typeof product.prescriptionRequired === "boolean") {
+    meta.prescriptionRequired = product.prescriptionRequired;
+  }
+  if (product.country) {
+    meta.country = product.country;
+  }
+  if (product.isReferential === true) {
+    meta.isReferential = true;
+  }
+  if (options.includeDetail) {
+    if (product.pharmacotherapeuticGroup) {
+      meta.pharmacotherapeuticGroup = product.pharmacotherapeuticGroup;
+    }
+    if (product.atcCode) {
+      meta.atcCode = product.atcCode;
+    }
+  }
+  return Object.keys(meta).length > 0 ? meta : undefined;
+}
+
 function areSameTokenSets(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   if (a.size === 0 || a.size !== b.size) return false;
   for (const tok of a) {
@@ -1928,6 +1960,7 @@ export class PriceAggregatorService {
           quantity,
         })
       : false;
+    const pharmacyMeta = buildImpexPharmacyMeta(product, { includeDetail: false });
 
     return {
       id: makeImpexCompositeId(product.productId),
@@ -1950,6 +1983,7 @@ export class PriceAggregatorService {
       bestDiscount: merged.bestDiscount,
       prices: merged.priceEntries,
       ...(pricePerKgSuspected ? { pricePerKgSuspected: true } : {}),
+      ...(pharmacyMeta ? { pharmacyMeta } : {}),
     };
   }
 
@@ -3418,6 +3452,9 @@ export class PriceAggregatorService {
         this.impexBaseUrl,
         impexProduct.productId,
       );
+      const pharmacyMeta = buildImpexPharmacyMeta(impexProduct, {
+        includeDetail: true,
+      });
 
       return {
         product: {
@@ -3432,6 +3469,7 @@ export class PriceAggregatorService {
           sources: ["impex"],
           image: impexProduct.imageUrl,
           priceTrend: null,
+          ...(pharmacyMeta ? { pharmacyMeta } : {}),
         },
         currency: "GEL",
         bestPrice: merged.bestPrice,

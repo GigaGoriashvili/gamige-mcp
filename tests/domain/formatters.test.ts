@@ -9,6 +9,7 @@ import {
   formatCompactSearchProduct,
   formatCompareResult,
   formatFuelPrices,
+  formatImpexBranches,
   formatMobileTariffs,
   formatProduct,
   normalizeNutritionAnalysis,
@@ -578,5 +579,159 @@ describe("formatters", () => {
       { now: fixedNow },
     );
     expect("staleWarning" in unparseable).toBe(false);
+  });
+
+  it("formats Impex branches by Haversine distance with dynamic Tbilisi open status and omits optional false flags", () => {
+    const nowMs = Date.parse("2026-12-26T06:00:00Z"); // 10:00 GET
+    const result = formatImpexBranches(
+      [
+        {
+          id: 2,
+          name: "Far 24h",
+          address: "Far St",
+          city: "Tbilisi",
+          region: "Tbilisi",
+          lat: 41.75,
+          lng: 44.8,
+          officeHours: null,
+          is24Hour: true,
+          phone: "577111111",
+          isActive: true,
+        },
+        {
+          id: 1,
+          name: "Near Daytime",
+          address: "Near St",
+          city: "Tbilisi",
+          region: "Tbilisi",
+          lat: 41.716,
+          lng: 44.828,
+          officeHours: "9:00-22:00",
+          is24Hour: false,
+          phone: "577222222",
+          isActive: true,
+        },
+        {
+          id: 3,
+          name: "Inactive",
+          address: "Closed St",
+          city: "Tbilisi",
+          region: "Tbilisi",
+          lat: 41.7151,
+          lng: 44.8271,
+          officeHours: "9:00-22:00",
+          is24Hour: false,
+          phone: null,
+          isActive: false,
+        },
+      ],
+      { lat: 41.7151, lng: 44.8271 },
+      { inStock: true, nowMs },
+    );
+
+    expect(result).toHaveLength(2);
+    expect(result[0]).toMatchObject({
+      store: "იმპექსი",
+      name: "Near Daytime",
+      officeHours: "9:00-22:00",
+      phone: "577222222",
+      isOpenNow: true,
+      inStock: true,
+      source: "impex",
+    });
+    expect("is24Hour" in result[0]!).toBe(false);
+    expect(result[1]).toMatchObject({
+      name: "Far 24h",
+      isOpenNow: true,
+      is24Hour: true,
+      inStock: true,
+      source: "impex",
+    });
+    expect("officeHours" in result[1]!).toBe(false);
+    expect(result[0]!.distanceKm).toBeLessThan(result[1]!.distanceKm);
+
+    const limited = formatImpexBranches(
+      [
+        {
+          id: 1,
+          name: "Near",
+          address: "Near",
+          city: null,
+          region: null,
+          lat: 41.716,
+          lng: 44.828,
+          officeHours: null,
+          is24Hour: false,
+          phone: null,
+          isActive: true,
+        },
+        {
+          id: 2,
+          name: "Far",
+          address: "Far",
+          city: null,
+          region: null,
+          lat: 41.75,
+          lng: 44.8,
+          officeHours: null,
+          is24Hour: false,
+          phone: null,
+          isActive: true,
+        },
+      ],
+      { lat: 41.7151, lng: 44.8271 },
+      { limit: 1, nowMs },
+    );
+    expect(limited).toHaveLength(1);
+    expect(limited[0]?.name).toBe("Near");
+    expect("inStock" in limited[0]!).toBe(false);
+  });
+
+  it("preserves pharmacyMeta in compact search/compare formatters and omits it on non-Impex items", () => {
+    const baseProd = formatProduct(
+      {
+        id: "impex:444966",
+        name: "Co-Irda",
+        prices: { "იმპექსი": 14.7 },
+        storeType: "pharmacy",
+      },
+      "https://gamige.com",
+    );
+    expect("pharmacyMeta" in formatCompactSearchProduct(baseProd)).toBe(false);
+
+    baseProd.pharmacyMeta = {
+      generic: "Irbesartan",
+      dispensingGroup: "II ჯგუფი",
+      prescriptionRequired: true,
+      country: "თურქეთი",
+    };
+    expect(formatCompactSearchProduct(baseProd).pharmacyMeta).toEqual({
+      generic: "Irbesartan",
+      dispensingGroup: "II ჯგუფი",
+      prescriptionRequired: true,
+      country: "თურქეთი",
+    });
+
+    const cmp = formatCompareResult(
+      {
+        product: { id: "impex:444966", name: "Co-Irda", prices: { "იმპექსი": 14.7 } },
+        bestPrice: { store: "იმპექსი", price: 14.7 },
+        stores: [{ store: "იმპექსი", price: 14.7, delta: 0, inStock: true, oldPrice: null }],
+      },
+      [],
+      "https://gamige.com",
+    );
+    expect("pharmacyMeta" in formatCompactCompareResult(cmp).product).toBe(false);
+
+    cmp.product.pharmacyMeta = {
+      generic: "Irbesartan",
+      pharmacotherapeuticGroup: "ანგიოტენზინ II ანტაგონისტები",
+      atcCode: "C09DA04",
+    };
+    expect(formatCompactCompareResult(cmp).product.pharmacyMeta).toEqual({
+      generic: "Irbesartan",
+      pharmacotherapeuticGroup: "ანგიოტენზინ II ანტაგონისტები",
+      atcCode: "C09DA04",
+    });
   });
 });
