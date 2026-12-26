@@ -55,6 +55,14 @@ function defaultShouldWriteL2(key: string, value: unknown): boolean {
       return false;
     }
   }
+  // Never persist empty impex branch or stock arrays in L2 Redis.
+  if (
+    (key === "impex:branches:all" || key.startsWith("impex:stock:")) &&
+    Array.isArray(value) &&
+    value.length === 0
+  ) {
+    return false;
+  }
   return true;
 }
 

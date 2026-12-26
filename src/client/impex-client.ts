@@ -3,6 +3,7 @@ import { InMemoryCacheStore } from "../cache/memory-cache.js";
 import type { UpstashRedisConfig } from "../http/token-store.js";
 import type { AlertService } from "../monitoring/alerts.js";
 import {
+  ImpexBranchesResponseSchema,
   ImpexProductDetailSchema,
   ImpexSearchResponseSchema,
   validateUpstreamSchema,
@@ -17,8 +18,10 @@ import {
   UpstreamApiError,
 } from "./errors.js";
 import {
+  projectImpexBranches,
   projectImpexProduct,
   projectImpexSearchResponse,
+  type ImpexBranchDto,
   type ImpexProductDto,
   type ImpexRawProduct,
   type ImpexRawSearchResponse,
@@ -31,6 +34,9 @@ export interface ImpexCacheTtlConfig {
   searchEmpty: number;
   product: number;
   notFound: number;
+  branches: number;
+  stockBranches: number;
+  stockBranchesEmpty: number;
 }
 
 export interface ImpexClientOptions {
@@ -64,6 +70,9 @@ const DEFAULT_CACHE_TTLS: ImpexCacheTtlConfig = {
   searchEmpty: 30_000,
   product: 300_000,
   notFound: 120_000,
+  branches: 14_400_000,
+  stockBranches: 180_000,
+  stockBranchesEmpty: 60_000,
 };
 
 interface CachedProductEntry {
@@ -584,6 +593,142 @@ export class ImpexApiClient {
             `[impex-client] serving stale cache for ${cacheKey} after upstream error: ${error instanceof Error ? error.message : String(error)}`,
           );
           return stale.data;
+        }
+      }
+      throw error;
+    }
+  }
+
+  async getAllBranches(): Promise<ImpexBranchDto[]> {
+    const cacheKey = "impex:branches:all";
+    const cached = await this.cache.get<ImpexBranchDto[]>(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const path = "/Branches/GetAll";
+    const url = `${this.apiBaseUrl}${path}`;
+    const retryAfterSeconds = await this.checkCircuitOpen();
+    if (retryAfterSeconds > 0) {
+      if (this.cache.getStale) {
+        const stale = await this.cache.getStale<ImpexBranchDto[]>(cacheKey);
+        if (stale !== undefined) {
+          console.warn(
+            `[impex-client] serving stale cache for ${cacheKey} while circuit breaker is open`,
+          );
+          return stale;
+        }
+      }
+      throw new ImpexCircuitOpenError(url, retryAfterSeconds);
+    }
+
+    try {
+      const raw = await this.fetchJson<unknown>(path);
+      await this.recordSuccess();
+
+      if (this.alertService) {
+        const check = validateUpstreamSchema(ImpexBranchesResponseSchema, raw);
+        if (!check.ok) {
+          this.alertService.notify({
+            dedupeKey: "impex:schema_drift:branches",
+            severity: "critical",
+            source: "impex",
+            title: "myimpex.ge branches schema drift detected",
+            message: `Response from ${path} did not match expected schema.`,
+            details: { endpoint: path, issues: check.issues },
+          });
+        }
+      }
+
+      const dtos = projectImpexBranches(raw);
+      const effectiveTtl =
+        dtos.length > 0 ? this.ttls.branches : this.ttls.stockBranchesEmpty;
+      await this.cache.set(cacheKey, dtos, effectiveTtl);
+      return dtos;
+    } catch (error) {
+      await this.recordFailure(path, error);
+      this.reportUpstreamError(path, error);
+      if (isTransientUpstreamError(error) && this.cache.getStale) {
+        const stale = await this.cache.getStale<ImpexBranchDto[]>(cacheKey);
+        if (stale !== undefined) {
+          console.warn(
+            `[impex-client] serving stale cache for ${cacheKey} after upstream error: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return stale;
+        }
+      }
+      throw error;
+    }
+  }
+
+  async getProductInStockBranches(
+    productId: string | number,
+  ): Promise<ImpexBranchDto[]> {
+    const trimmed = String(productId).trim();
+    if (!/^\d+$/.test(trimmed)) {
+      return [];
+    }
+
+    const cacheKey = `impex:stock:${trimmed}`;
+    const cached = await this.cache.get<ImpexBranchDto[]>(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const templatePath = "/Inventories/GetBranchesWithProductInStock/{id}";
+    const path = `/Inventories/GetBranchesWithProductInStock/${trimmed}`;
+    const url = `${this.apiBaseUrl}${path}`;
+    const retryAfterSeconds = await this.checkCircuitOpen();
+    if (retryAfterSeconds > 0) {
+      if (this.cache.getStale) {
+        const stale = await this.cache.getStale<ImpexBranchDto[]>(cacheKey);
+        if (stale !== undefined) {
+          console.warn(
+            `[impex-client] serving stale cache for ${cacheKey} while circuit breaker is open`,
+          );
+          return stale;
+        }
+      }
+      throw new ImpexCircuitOpenError(url, retryAfterSeconds);
+    }
+
+    try {
+      const raw = await this.fetchJson<unknown>(path);
+      await this.recordSuccess();
+
+      if (this.alertService) {
+        const check = validateUpstreamSchema(ImpexBranchesResponseSchema, raw);
+        if (!check.ok) {
+          this.alertService.notify({
+            dedupeKey: "impex:schema_drift:stock_branches",
+            severity: "critical",
+            source: "impex",
+            title: "myimpex.ge stock branches schema drift detected",
+            message: `Response from ${templatePath} did not match expected schema.`,
+            details: { endpoint: templatePath, issues: check.issues },
+          });
+        }
+      }
+
+      const dtos = projectImpexBranches(raw);
+      const effectiveTtl =
+        dtos.length > 0 ? this.ttls.stockBranches : this.ttls.stockBranchesEmpty;
+      await this.cache.set(cacheKey, dtos, effectiveTtl);
+      return dtos;
+    } catch (error) {
+      if (error instanceof ImpexApiError && error.status === 404) {
+        await this.cache.set(cacheKey, [], this.ttls.stockBranchesEmpty);
+        return [];
+      }
+      await this.recordFailure(templatePath, error);
+      this.reportUpstreamError(templatePath, error);
+      if (isTransientUpstreamError(error) && this.cache.getStale) {
+        const stale = await this.cache.getStale<ImpexBranchDto[]>(cacheKey);
+        if (stale !== undefined) {
+          console.warn(
+            `[impex-client] serving stale cache for ${cacheKey} after upstream error: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return stale;
         }
       }
       throw error;

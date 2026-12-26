@@ -256,6 +256,8 @@ async function main() {
   let capturedGamigeId = null;
   let capturedDazogeId = null;
   let capturedImpexId = null;
+  let capturedNurofenImpexId = null;
+  let capturedImpexInStock = false;
   let capturedBarcode = null;
   let rpcId = 1;
   const nextId = () => rpcId++;
@@ -484,10 +486,25 @@ async function main() {
       );
     }
     assertPriceInRange(first?.cheapestStore?.price, 1, 200, "impex nurofen[0]");
-    if (!capturedImpexId && typeof first.id === "string" && first.id.startsWith("impex:")) {
-      capturedImpexId = first.id;
+    if (
+      typeof first?.pharmacyMeta?.generic !== "string" ||
+      first.pharmacyMeta.generic.trim() === ""
+    ) {
+      throw new Error("Expected non-empty pharmacyMeta.generic on impex nurofen[0]");
     }
-    return `${data.results.length} results, first=${first.cheapestStore.price} GEL`;
+    if (
+      typeof first?.pharmacyMeta?.dispensingGroup !== "string" ||
+      first.pharmacyMeta.dispensingGroup.trim() === ""
+    ) {
+      throw new Error("Expected non-empty pharmacyMeta.dispensingGroup on impex nurofen[0]");
+    }
+    if (typeof first.id === "string" && first.id.startsWith("impex:")) {
+      capturedNurofenImpexId = first.id;
+      if (!capturedImpexId) {
+        capturedImpexId = first.id;
+      }
+    }
+    return `${data.results.length} results, first=${first.cheapestStore.price} GEL, group=${first.pharmacyMeta.dispensingGroup}`;
   });
 
   // 7a. compare_product_prices (gamige ID)
@@ -556,8 +573,13 @@ async function main() {
     ) {
       throw new Error(`Expected myimpex.ge direct URL, got '${firstStore?.url}'`);
     }
+    const pharma = data.product?.pharmacyMeta;
+    if (!pharma?.generic && !pharma?.dispensingGroup) {
+      throw new Error("Expected pharmacyMeta.generic or pharmacyMeta.dispensingGroup on compare_product_prices(impex)");
+    }
+    capturedImpexInStock = firstStore.inStock === true;
     assertPriceInRange(firstStore?.price, 0.5, 300, "compare impex store[0]");
-    return `id=${capturedImpexId}, ${firstStore.price} GEL`;
+    return `id=${capturedImpexId}, ${firstStore.price} GEL, inStock=${capturedImpexInStock}`;
   });
 
   // 8. lookup_barcode
@@ -632,6 +654,84 @@ async function main() {
       throw new Error("Expected source='gamige'");
     }
     return `${data.packages.length} packages`;
+  });
+
+  // 12a. find_nearest_branches (Impex branches, Tbilisi)
+  await runCheck("find_nearest_branches (store='იმპექსი', Tbilisi)", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: {
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, store: "იმპექსი", limit: 3 },
+      },
+    });
+    const data = parseToolPayload(res, "find_nearest_branches");
+    assertNoWarnings(data, "find_nearest_branches('იმპექსი')");
+    if (data.sourceStatus?.impex !== "ok") {
+      throw new Error(`Expected impex sourceStatus 'ok', got '${data.sourceStatus?.impex}'`);
+    }
+    if (data.sourceStatus?.gamige !== "skipped") {
+      throw new Error(`Expected gamige sourceStatus 'skipped', got '${data.sourceStatus?.gamige}'`);
+    }
+    if (!Array.isArray(data.branches) || data.branches.length === 0) {
+      throw new Error("Expected non-empty Impex branches array");
+    }
+    const first = data.branches[0];
+    if (first?.store !== "იმპექსი") {
+      throw new Error(`Expected branch store 'იმპექსი', got '${first?.store}'`);
+    }
+    if (typeof first?.distanceKm !== "number" || !Number.isFinite(first.distanceKm)) {
+      throw new Error(`Expected finite distanceKm, got '${first?.distanceKm}'`);
+    }
+    if (typeof first?.officeHours !== "string" || first.officeHours.trim() === "") {
+      throw new Error("Expected non-empty officeHours on Impex branch");
+    }
+    if (typeof first?.phone !== "string" || first.phone.trim() === "") {
+      throw new Error("Expected non-empty phone on Impex branch");
+    }
+    return `${data.branches.length} branches, nearest=${first.name} (${first.distanceKm} km)`;
+  });
+
+  // 12b. find_nearest_branches (live per-branch stock for captured Impex ID)
+  await runCheck("find_nearest_branches (live stock for impex product_id)", async () => {
+    const stockProductId = capturedImpexInStock
+      ? capturedImpexId
+      : (capturedNurofenImpexId || capturedImpexId);
+    if (!stockProductId) {
+      throw new Error("No impex product ID captured for stock check");
+    }
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: {
+        name: "find_nearest_branches",
+        arguments: {
+          lat: 41.7151,
+          lng: 44.8271,
+          product_id: stockProductId,
+          limit: 3,
+        },
+      },
+    });
+    const data = parseToolPayload(res, "find_nearest_branches");
+    assertNoWarnings(data, `find_nearest_branches(product_id=${stockProductId})`);
+    if (data.sourceStatus?.impex !== "ok") {
+      throw new Error(`Expected impex sourceStatus 'ok', got '${data.sourceStatus?.impex}'`);
+    }
+    if (data.sourceStatus?.gamige !== "skipped") {
+      throw new Error(`Expected gamige sourceStatus 'skipped', got '${data.sourceStatus?.gamige}'`);
+    }
+    if (!Array.isArray(data.branches) || data.branches.length === 0) {
+      throw new Error(`Expected in-stock branches for '${stockProductId}'`);
+    }
+    const first = data.branches[0];
+    if (first?.store !== "იმპექსი" || first?.inStock !== true) {
+      throw new Error(`Expected Impex branch with inStock=true, got store='${first?.store}' inStock=${first?.inStock}`);
+    }
+    return `${stockProductId}: ${data.totalInStockBranches} in-stock branches, nearest=${first.distanceKm} km`;
   });
 
   const failed = checks.filter((c) => !c.ok).length;
