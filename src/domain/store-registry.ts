@@ -1,4 +1,4 @@
-export type DataSource = "gamige" | "dazoge";
+export type DataSource = "gamige" | "dazoge" | "impex";
 
 export type StoreSector =
   | "grocery"
@@ -49,10 +49,13 @@ export const DAZOGE_SUPPORTED_SECTORS: StoreSector[] = [
   "alcohol",
 ];
 
+export const IMPEX_SUPPORTED_SECTORS: StoreSector[] = ["pharmacy"];
+
 /**
  * Exhaustive catalog of all 25 stores on dazoge.info (19 grocery/household,
  * 4 pharmacy, 2 alcohol), mapped to their gamige.com equivalents where shared,
- * plus gamige.com-only grocery chains (`VAKE BY SPAR`, 26 total).
+ * plus gamige.com-only grocery chains (`VAKE BY SPAR`) and direct 1st-party
+ * retailer integrations (`იმპექსი` / myimpex.ge, 27 total).
  */
 export const STORE_REGISTRY: readonly StoreDefinition[] = [
   // Grocery / Household — shared with gamige.com (9)
@@ -274,6 +277,26 @@ export const STORE_REGISTRY: readonly StoreDefinition[] = [
     aliases: ["ავერსი", "aversi"],
   },
 
+  // Pharmacy — direct myimpex.ge (1)
+  {
+    canonicalName: "იმპექსი",
+    englishName: "Impex",
+    sector: "pharmacy",
+    sources: ["impex"],
+    aliases: [
+      "იმპექსი",
+      "იმპექსფარმი",
+      "იმპექს ფარმი",
+      "იმპექს აფთიაქი",
+      "impex",
+      "impex pharmacy",
+      "impexpharm",
+      "impex pharm",
+      "myimpex",
+      "myimpex.ge",
+    ],
+  },
+
   // Alcohol — dazoge.info only (2)
   {
     canonicalName: "ალკორიუმი",
@@ -390,6 +413,15 @@ export function isGamigeSectorSupported(sector: string | undefined): boolean {
   return sector.trim().toLowerCase() !== "alcohol";
 }
 
+export function isImpexSectorSupported(sector: string | undefined): boolean {
+  if (!sector || !sector.trim()) {
+    return false;
+  }
+  return (IMPEX_SUPPORTED_SECTORS as readonly string[]).includes(
+    sector.trim().toLowerCase(),
+  );
+}
+
 export interface ListStoresResult {
   count: number;
   filters: {
@@ -441,6 +473,6 @@ export function listStores(filters: {
     stores: filtered,
     gamigeOnlySectors: [...GAMIGE_ONLY_SECTORS],
     note:
-      "All listed grocery, pharmacy, and alcohol chains can be passed to `search_products` using Georgian name, English name, or dazogeSlug. Additional stores in electronics, perfume, tires, construction, and restaurants are covered exclusively via gamige.com (not exhaustively enumerated here).",
+      "All listed grocery, pharmacy (including direct myimpex.ge / 'იმპექსი'), and alcohol chains can be passed to `search_products` using Georgian name, English name, or dazogeSlug. Additional stores in electronics, perfume, tires, construction, and restaurants are covered exclusively via gamige.com (not exhaustively enumerated here).",
   };
 }

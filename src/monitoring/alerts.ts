@@ -5,6 +5,7 @@ export type AlertSeverity = "critical" | "warning";
 export type AlertSource =
   | "gamige"
   | "dazoge"
+  | "impex"
   | "aggregator"
   | "redis-auth"
   | "mcp-server";

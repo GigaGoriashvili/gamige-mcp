@@ -110,6 +110,56 @@ export const GamigeMobileOperatorsResponseSchema = z
   })
   .passthrough();
 
+export const ImpexProductAttributeSchema = z
+  .object({
+    attributeId: z.number().optional(),
+    value: z.string().nullable().optional(),
+    attribute: z
+      .object({
+        name: z.string().nullable().optional(),
+      })
+      .passthrough()
+      .nullable()
+      .optional(),
+  })
+  .passthrough();
+
+export const ImpexProductImageSchema = z
+  .object({
+    imageUrl: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+export const ImpexProductDetailSchema = z
+  .object({
+    productId: z.number(),
+    name: z.string(),
+    price: z.number(),
+    discountedPrice: z.number().nullable().optional(),
+    discountPercent: z.number().nullable().optional(),
+    inStock: z.boolean().optional(),
+    categoryId: z.number().nullable().optional(),
+    categoryName: z.string().nullable().optional(),
+    brandName: z.string().nullable().optional(),
+    partialUnit: z.boolean().optional(),
+    isReferential: z.boolean().optional(),
+    quantityInPackage: z.number().nullable().optional(),
+    productForm: z.string().nullable().optional(),
+    productImages: z.array(ImpexProductImageSchema).nullable().optional(),
+    productAttributes: z.array(ImpexProductAttributeSchema).nullable().optional(),
+  })
+  .passthrough();
+
+export const ImpexSearchResponseSchema = z
+  .object({
+    products: z.array(ImpexProductDetailSchema),
+    totalCount: z.number().optional(),
+    pageNumber: z.number().optional(),
+    pageSize: z.number().optional(),
+    totalPages: z.number().optional(),
+  })
+  .passthrough();
+
 export type SchemaValidationResult =
   | { ok: true }
   | { ok: false; issues: string[] };

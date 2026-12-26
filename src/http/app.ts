@@ -2,6 +2,7 @@ import express, { type Express } from "express";
 import type { CacheStore } from "../cache/cache-store.js";
 import type { DazogeApiClient } from "../client/dazoge-client.js";
 import type { GamigeApiClient } from "../client/gamige-client.js";
+import type { ImpexApiClient } from "../client/impex-client.js";
 import type { AlertService } from "../monitoring/alerts.js";
 import { resolveAuthTokenEntries } from "./auth.js";
 import { createStatelessMcpHandler, type McpIncomingRequest } from "./mcp-handler.js";
@@ -10,6 +11,7 @@ import type { AuthTokenEntry } from "./auth.js";
 export interface HttpAppOptions {
   client: GamigeApiClient;
   dazogeClient?: DazogeApiClient | null;
+  impexClient?: ImpexApiClient | null;
   cache?: CacheStore | null;
   authTokensRaw?: string;
   authToken?: string;
@@ -18,6 +20,7 @@ export interface HttpAppOptions {
     | Promise<readonly AuthTokenEntry[]>;
   baseUrl?: string;
   dazogeBaseUrl?: string;
+  impexBaseUrl?: string;
   serverName?: string;
   serverVersion?: string;
   alertService?: AlertService | null;
@@ -45,9 +48,11 @@ export function createHttpApp(options: HttpAppOptions): Express {
   const mcpHandler = createStatelessMcpHandler({
     client: options.client,
     dazogeClient: options.dazogeClient,
+    impexClient: options.impexClient,
     cache: options.cache,
     baseUrl: options.baseUrl,
     dazogeBaseUrl: options.dazogeBaseUrl,
+    impexBaseUrl: options.impexBaseUrl,
     serverName: serviceName,
     serverVersion: options.serverVersion,
     alertService: options.alertService,

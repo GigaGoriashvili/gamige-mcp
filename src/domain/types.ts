@@ -8,11 +8,13 @@ export type SourceStatus = "ok" | "skipped" | "error";
 export interface SourceStatusMap {
   gamige: SourceStatus;
   dazoge: SourceStatus;
+  impex?: SourceStatus;
 }
 
 export interface ProductUrls {
   gamige?: string;
   dazoge?: string;
+  impex?: string;
 }
 
 export interface PriceConflictEntry {

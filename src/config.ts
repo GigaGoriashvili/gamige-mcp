@@ -4,6 +4,10 @@ export interface ServerConfig {
   gamigeBaseUrl: string;
   dazogeBaseUrl: string;
   dazogeEnabled: boolean;
+  impexBaseUrl: string;
+  impexApiBaseUrl: string;
+  impexEnabled: boolean;
+  impexRequestTimeoutMs: number;
   authTokensRaw?: string;
   authToken?: string;
   upstashRedisRestUrl?: string;
@@ -24,6 +28,9 @@ const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 3000;
 const DEFAULT_BASE_URL = "https://gamige.com";
 const DEFAULT_DAZOGE_BASE_URL = "https://dazoge.info";
+const DEFAULT_IMPEX_BASE_URL = "https://myimpex.ge";
+const DEFAULT_IMPEX_API_BASE_URL = "https://ecom-back.myimpex.ge/Api";
+const DEFAULT_IMPEX_REQUEST_TIMEOUT_MS = 6_000;
 const DEFAULT_REDIS_TOKENS_KEY = "mcp:auth:tokens";
 const DEFAULT_AUTH_CACHE_TTL_MS = 60_000;
 const DEFAULT_ALERT_FROM = "Gamige Alerts <onboarding@resend.dev>";
@@ -84,6 +91,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const rawDazogeBaseUrl = env.DAZOGE_BASE_URL?.trim() || DEFAULT_DAZOGE_BASE_URL;
   const dazogeBaseUrl = rawDazogeBaseUrl.replace(/\/+$/, "");
 
+  const rawImpexBaseUrl = env.IMPEX_BASE_URL?.trim() || DEFAULT_IMPEX_BASE_URL;
+  const impexBaseUrl = rawImpexBaseUrl.replace(/\/+$/, "");
+
+  const rawImpexApiBaseUrl =
+    env.IMPEX_API_BASE_URL?.trim() || DEFAULT_IMPEX_API_BASE_URL;
+  const impexApiBaseUrl = rawImpexApiBaseUrl.replace(/\/+$/, "");
+
   const redisUrl = (env.UPSTASH_REDIS_REST_URL ?? env.KV_REST_API_URL)?.trim();
   const redisToken = (env.UPSTASH_REDIS_REST_TOKEN ?? env.KV_REST_API_TOKEN)?.trim();
   const resendApiKey = env.RESEND_API_KEY?.trim();
@@ -95,6 +109,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     gamigeBaseUrl,
     dazogeBaseUrl,
     dazogeEnabled: parseBoolean(env.DAZOGE_ENABLED, true),
+    impexBaseUrl,
+    impexApiBaseUrl,
+    impexEnabled: parseBoolean(env.IMPEX_ENABLED, true),
+    impexRequestTimeoutMs: parsePositiveInt(
+      env.IMPEX_REQUEST_TIMEOUT_MS,
+      DEFAULT_IMPEX_REQUEST_TIMEOUT_MS,
+      "IMPEX_REQUEST_TIMEOUT_MS",
+    ),
     mcpAuthRedisKey: env.MCP_AUTH_REDIS_KEY?.trim() || DEFAULT_REDIS_TOKENS_KEY,
     mcpAuthCacheTtlMs: parsePositiveInt(
       env.MCP_AUTH_CACHE_TTL_MS,

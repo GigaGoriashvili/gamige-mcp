@@ -2,12 +2,16 @@ import { describe, expect, it, vi } from "vitest";
 import { NoopCacheStore } from "../../src/cache/cache-store.js";
 import { DazogeApiClient } from "../../src/client/dazoge-client.js";
 import { GamigeApiClient } from "../../src/client/gamige-client.js";
+import { ImpexApiClient } from "../../src/client/impex-client.js";
 import {
   collapseNearDuplicates,
+  dedupeImpexInternalDuplicates,
   expandDecimalQueryVariants,
+  mergeMultiSourceStorePrices,
   mergeStorePrices,
   PriceAggregatorService,
   scoreDazogeRelevance,
+  scoreImpexProduct,
   scoreQueryRelevance,
 } from "../../src/domain/aggregator.js";
 
@@ -2806,5 +2810,620 @@ describe("PriceAggregatorService", () => {
       "libre:გერკულესი",
       "jibe:გერკულესი",
     ]);
+  });
+});
+
+describe("Impex integration", () => {
+  function createThreeSourceAggregator(
+    gamigeFetch: typeof fetch,
+    dazogeFetch: typeof fetch,
+    impexFetch: typeof fetch | null,
+  ) {
+    const gamigeClient = new GamigeApiClient({
+      cache: new NoopCacheStore(),
+      fetchFn: gamigeFetch,
+    });
+    const dazogeClient = new DazogeApiClient({
+      cache: new NoopCacheStore(),
+      fetchFn: dazogeFetch,
+      sleepFn: async () => {},
+    });
+    const impexClient = impexFetch
+      ? new ImpexApiClient({
+          cache: new NoopCacheStore(),
+          fetchFn: impexFetch,
+        })
+      : null;
+    return new PriceAggregatorService(gamigeClient, dazogeClient, { impexClient });
+  }
+
+  it("merges offers across 3 sources via mergeMultiSourceStorePrices", () => {
+    const merged = mergeMultiSourceStorePrices([
+      {
+        source: "gamige",
+        offers: [
+          { store: "PSP", price: 5.5, oldPrice: null, inStock: true, url: "https://gamige.example/psp", tradeInPrice: null },
+        ],
+      },
+      {
+        source: "dazoge",
+        offers: [
+          { store: "პსპ", price: 5.5, oldPrice: 6.5, inStock: true, url: null, tradeInPrice: null },
+        ],
+      },
+      {
+        source: "impex",
+        offers: [
+          { store: "იმპექსი", price: 4.9, oldPrice: 5.2, inStock: true, url: "https://myimpex.ge/product/42", tradeInPrice: null },
+        ],
+      },
+    ]);
+
+    expect(merged.stores).toHaveLength(2);
+    expect(merged.stores[0]).toMatchObject({
+      store: "იმპექსი",
+      price: 4.9,
+      oldPrice: 5.2,
+      url: "https://myimpex.ge/product/42",
+      sources: ["impex"],
+    });
+    expect(merged.stores[1]).toMatchObject({
+      store: "პსპ",
+      price: 5.5,
+      oldPrice: 6.5,
+      url: "https://gamige.example/psp",
+      sources: ["gamige", "dazoge"],
+    });
+    expect(merged.priceConflicts).toEqual([]);
+  });
+
+  it("never collapses distinct medicine dosages in collapseNearDuplicates", () => {
+    const collapsed = collapseNearDuplicates([
+      {
+        id: "impex:1",
+        name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28",
+        size: null,
+        category: null,
+        storeType: "pharmacy",
+        barcode: null,
+        url: "https://myimpex.ge/product/1",
+        urls: { impex: "https://myimpex.ge/product/1" },
+        sources: ["impex"],
+        image: null,
+        priceTrend: null,
+        cheapestStore: { store: "იმპექსი", price: 14.0 },
+        highestPrice: { store: "იმპექსი", price: 14.0 },
+        unitPrice: { price: 0.5, unit: "1tab", label: "0.50 ₾/ტაბ" },
+        storeSpread: null,
+        bestDiscount: null,
+        prices: [
+          {
+            store: "იმპექსი",
+            price: 14.0,
+            oldPrice: null,
+            discountAmount: null,
+            discountPercent: null,
+            deltaFromCheapest: 0,
+            unitPrice: { price: 0.5, unit: "1tab", label: "0.50 ₾/ტაბ" },
+            sources: ["impex"],
+          },
+        ],
+      },
+      {
+        id: "impex:2",
+        name: "Co-Irda-კო-ირდა ტაბლეტი 150მგ/12.5მგ.N28",
+        size: null,
+        category: null,
+        storeType: "pharmacy",
+        barcode: null,
+        url: "https://myimpex.ge/product/2",
+        urls: { impex: "https://myimpex.ge/product/2" },
+        sources: ["impex"],
+        image: null,
+        priceTrend: null,
+        cheapestStore: { store: "იმპექსი", price: 13.99 },
+        highestPrice: { store: "იმპექსი", price: 13.99 },
+        unitPrice: { price: 0.5, unit: "1tab", label: "0.50 ₾/ტაბ" },
+        storeSpread: null,
+        bestDiscount: null,
+        prices: [
+          {
+            store: "იმპექსი",
+            price: 13.99,
+            oldPrice: null,
+            discountAmount: null,
+            discountPercent: null,
+            deltaFromCheapest: 0,
+            unitPrice: { price: 0.5, unit: "1tab", label: "0.50 ₾/ტაბ" },
+            sources: ["impex"],
+          },
+        ],
+      },
+    ]);
+
+    expect(collapsed).toHaveLength(2);
+  });
+
+  it("scores Impex active-ingredient generic matches and Georgian/Latin INN equivalents", () => {
+    expect(
+      scoreImpexProduct(
+        { name: "NUROFEN-ნუროფენი ტაბლეტი 200მგ N10", generic: "Ibuprofen (Ibuprofen)" },
+        ["იბუპროფენი"],
+      ),
+    ).toEqual({ score: 1, matchedAllTokens: true });
+
+    expect(
+      scoreImpexProduct(
+        { name: "IBUM EXPRESS FORTE-იბუმ ექსპრეს ფორტე კაფსულა 400მგ N36", generic: "Ibuprofen (Ibuprofen)" },
+        ["იბუპროფენი 400მგ"],
+      ),
+    ).toEqual({ score: 2, matchedAllTokens: true });
+
+    expect(
+      scoreImpexProduct(
+        { name: "IBUPROFEN-იბუპროფენი ტაბლეტი 200მგ.N50", generic: "Ibuprofen (Ibuprofen)" },
+        ["იბუპროფენი"],
+      ),
+    ).toEqual({ score: 3, matchedAllTokens: true });
+
+    expect(
+      scoreImpexProduct(
+        { name: "Acetylsalicylic acid- ასპირინი ტაბლეტი 500მგ N10", generic: "Acetylsalicylic Acid" },
+        ["aspirin"],
+      ),
+    ).toEqual({ score: 2, matchedAllTokens: true });
+
+    expect(
+      scoreImpexProduct(
+        { name: "Co-Diovan-კო-დიოვანი ტაბლეტი 80მგ/12.5მგ.N28", generic: "comb. drug (Valsartan)" },
+        ["კო-ირდა"],
+      ).matchedAllTokens,
+    ).toBe(false);
+
+    expect(
+      scoreImpexProduct(
+        { name: "Akuku - აკუკუ ნაკრები კონტეინერი", generic: null },
+        ["კო-ირდა"],
+      ).matchedAllTokens,
+    ).toBe(false);
+
+    expect(
+      scoreImpexProduct(
+        {
+          name: "Irdapin-ირდაპინი ტაბლეტი 150მგ/10მგ N28",
+          generic: "comb. drug (Amlodipine besilate, Irbesartan)",
+        },
+        ["კო-ირდა"],
+      ).matchedAllTokens,
+    ).toBe(false);
+  });
+
+  it("routes pharmacy, Impex-only, grocery, and adaptive untyped queries accurately", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const q = new URL(String(input)).searchParams.get("q") ?? "";
+      if (q === "ნუროფენი") {
+        return jsonResp({
+          results: [
+            { id: "n1", name: "ნუროფენი 200მგ 10 ტაბლეტი", prices: { PSP: 5.24 }, storeType: "pharmacy" },
+          ],
+          total: 1,
+          page: 1,
+          limit: 200,
+        });
+      }
+      if (q === "რძე") {
+        return jsonResp({
+          results: [
+            { id: "m1", name: "სანტე რძე 3.2% 1ლ", prices: { Carrefour: 5.5 }, storeType: "grocery" },
+          ],
+          total: 1,
+          page: 1,
+          limit: 200,
+        });
+      }
+      return jsonResp({
+        results: [
+          { id: "i1", name: "იბუპროფენი 200მგ 50 ტაბლეტი", prices: { Aversi: 3.99 }, storeType: "pharmacy" },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      });
+    });
+
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "x", page: 1, hasMore: false, items: [] }),
+    );
+    const impexFetch = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as { query: string; sortingOptionId: number };
+      expect(body.sortingOptionId).toBe(3);
+      return jsonResp({
+        products: [
+          {
+            productId: 478244,
+            name: "IBUPROFEN-იბუპროფენი ტაბლეტი 200მგ.N50",
+            price: 4.96,
+            discountedPrice: 4.96,
+            discountPercent: 0,
+            inStock: true,
+            quantityInPackage: 50,
+            productAttributes: [{ attributeId: 5, value: "Ibuprofen", attribute: { name: "ჯენერიკი" } }],
+          },
+          {
+            productId: 479434,
+            name: "NUROFEN-ნუროფენი ტაბლეტი 200მგ N10",
+            price: 5.24,
+            discountedPrice: 5.0,
+            discountPercent: 5,
+            inStock: true,
+            quantityInPackage: 10,
+            productAttributes: [{ attributeId: 5, value: "Ibuprofen", attribute: { name: "ჯენერიკი" } }],
+          },
+        ],
+        totalCount: 2,
+        pageNumber: 1,
+        pageSize: 60,
+        totalPages: 1,
+      });
+    });
+
+    const agg = createThreeSourceAggregator(gamigeFetch, dazogeFetch, impexFetch);
+
+    // 1. Explicit pharmacy search queries all 3 sources and includes იმპექსი in cheapestByStore
+    const pharma = await agg.searchProducts({
+      q: "იბუპროფენი",
+      storeType: "pharmacy",
+      sort: "unit_price_asc",
+    });
+    expect(pharma.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok", impex: "ok" });
+    expect(pharma.sources).toEqual(["gamige", "dazoge", "impex"]);
+    expect(pharma.cheapestByStore.map((c) => c.store)).toContain("იმპექსი");
+    // Direct name match (IBUPROFEN) ranks above generic match (NUROFEN)
+    expect(pharma.results.find((r) => r.id === "impex:478244")).toBeDefined();
+    expect(pharma.results.find((r) => r.id === "impex:479434")).toBeDefined();
+    expect(pharma.results.findIndex((r) => r.id === "impex:478244")).toBeLessThan(
+      pharma.results.findIndex((r) => r.id === "impex:479434"),
+    );
+
+    // 2. Impex-only store filter skips gamige and dazoge
+    gamigeFetch.mockClear();
+    dazogeFetch.mockClear();
+    impexFetch.mockClear();
+    const impexOnly = await agg.searchProducts({ q: "ნუროფენი", store: "იმპექსი" });
+    expect(impexOnly.sourceStatus).toEqual({ gamige: "skipped", dazoge: "skipped", impex: "ok" });
+    expect(gamigeFetch).not.toHaveBeenCalled();
+    expect(dazogeFetch).not.toHaveBeenCalled();
+    expect(impexFetch).toHaveBeenCalledTimes(1);
+
+    // 3. Explicit grocery search skips Impex
+    impexFetch.mockClear();
+    const grocery = await agg.searchProducts({ q: "რძე", storeType: "grocery" });
+    expect(grocery.sourceStatus.impex).toBe("skipped");
+    expect(impexFetch).not.toHaveBeenCalled();
+
+    // 4. Omitted storeType adaptive fallback: milk does NOT call Impex
+    impexFetch.mockClear();
+    const milkUntyped = await agg.searchProducts({ q: "რძე" });
+    expect(milkUntyped.sourceStatus.impex).toBe("skipped");
+    expect(impexFetch).not.toHaveBeenCalled();
+
+    // 5. Omitted storeType adaptive fallback: medicine triggers Impex follow-up
+    impexFetch.mockClear();
+    const nurofenUntyped = await agg.searchProducts({ q: "ნუროფენი" });
+    expect(nurofenUntyped.sourceStatus.impex).toBe("ok");
+    expect(impexFetch).toHaveBeenCalledTimes(1);
+    expect(nurofenUntyped.results.some((r) => r.id === "impex:479434")).toBe(true);
+  });
+
+  it("deduplicates internal Impex duplicates, filters OR-split noise on Co-Irda, and degrades gracefully on Impex error", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: [
+          { id: "g-co", name: "კო-ირდა 300მგ 28 ტაბლეტი", prices: { Aversi: 15 }, storeType: "pharmacy" },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({ q: "კო-ირდა", page: 1, hasMore: false, items: [] }),
+    );
+    const impexNoiseFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        products: [
+          { productId: 444966, name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28", price: 15, discountedPrice: 14.7, inStock: true, quantityInPackage: 28 },
+          { productId: 506862, name: "Co-Irda-კო-ირდა 300მგ+12.5მგ.ტაბლეტი N28", price: 15, discountedPrice: 13.8, inStock: true, quantityInPackage: 28 },
+          { productId: 472748, name: "Co-Irda-კო-ირდა ტაბლეტი 150მგ/12.5მგ.N28", price: 13.99, discountedPrice: 13.99, inStock: true, quantityInPackage: 28 },
+          { productId: 456365, name: "Co-Diovan-კო-დიოვანი ტაბლეტი 160მგ/12.5მგ.N28", price: 13.07, discountedPrice: 13.07, inStock: true, quantityInPackage: 28 },
+          { productId: 506403, name: "Akuku - აკუკუ ნაკრები კონტეინერი", price: 26.8, discountedPrice: 16.08, inStock: true, quantityInPackage: 1 },
+        ],
+        totalCount: 1394,
+        pageNumber: 1,
+        pageSize: 60,
+        totalPages: 24,
+      }),
+    );
+
+    const agg = createThreeSourceAggregator(gamigeFetch, dazogeFetch, impexNoiseFetch);
+    const res = await agg.searchProducts({ q: "კო-ირდა", storeType: "pharmacy", sort: "price_asc" });
+
+    const impexIds = res.results.filter((r) => r.id.startsWith("impex:")).map((r) => r.id);
+    // Keeps cheaper 300mg duplicate (506862 @ 13.80) + 150mg (472748), drops pricier duplicate (444966) and OR-noise
+    expect(impexIds.sort()).toEqual(["impex:472748", "impex:506862"]);
+    expect(res.pagination.hasMore).toBe(false);
+
+    // Graceful degradation when Impex fails with 503
+    const impexFailFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response("Service Unavailable", { status: 503 }),
+    );
+    const degradedAgg = createThreeSourceAggregator(gamigeFetch, dazogeFetch, impexFailFetch);
+    const degraded = await degradedAgg.searchProducts({ q: "კო-ირდა", storeType: "pharmacy" });
+    expect(degraded.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok", impex: "error" });
+    expect(degraded.warnings.some((w) => w.includes("myimpex.ge"))).toBe(true);
+    expect(degraded.results.length).toBeGreaterThan(0);
+  });
+
+  it("handles compareProductPrices('impex:...') and skips Impex in lookupBarcode", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(jsonResp({ product: null }));
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(jsonResp({}, 404));
+    const impexFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      if (String(input).endsWith("/Products/Get/444966")) {
+        return jsonResp({
+          productId: 444966,
+          name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28",
+          price: 15.0,
+          discountedPrice: 14.7,
+          discountPercent: 2,
+          inStock: true,
+          categoryName: "კარდიოლოგია",
+          quantityInPackage: 1, // tests that text .N28 wins over detail quantityInPackage: 1
+        });
+      }
+      return jsonResp({ status: 404 }, 404);
+    });
+
+    const agg = createThreeSourceAggregator(gamigeFetch, dazogeFetch, impexFetch);
+
+    const cmp = await agg.compareProductPrices("impex:444966");
+    expect(cmp.sourceStatus).toEqual({ gamige: "skipped", dazoge: "skipped", impex: "ok" });
+    expect(cmp.product.id).toBe("impex:444966");
+    expect(cmp.product.url).toBe("https://myimpex.ge/product/444966");
+    expect(cmp.unitPrice).toEqual({ price: 0.53, unit: "1tab", label: "0.53 ₾/ტაბ" });
+    expect(cmp.stores[0]).toMatchObject({
+      store: "იმპექსი",
+      price: 14.7,
+      oldPrice: 15,
+      inStock: true,
+      url: "https://myimpex.ge/product/444966",
+      sources: ["impex"],
+    });
+
+    await expect(agg.compareProductPrices("impex:999999")).rejects.toThrow("was not found");
+
+    const disabledAgg = createThreeSourceAggregator(gamigeFetch, dazogeFetch, null);
+    await expect(disabledAgg.compareProductPrices("impex:444966")).rejects.toThrow("disabled");
+
+    const barcode = await agg.lookupBarcode("4860051004237");
+    expect(barcode.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok", impex: "skipped" });
+    expect(impexFetch).not.toHaveBeenCalledWith(expect.stringContaining("4860051004237"), expect.anything());
+  });
+
+  it("safely preserves distinct dosage forms, strengths, manufacturers, and 1-char variants in dedupeImpexInternalDuplicates", () => {
+    const mk = (overrides: {
+      productId: number;
+      name: string;
+      price: number;
+      productForm?: string | null;
+      brandName?: string | null;
+      quantityInPackage?: number | null;
+    }) => ({
+      productId: overrides.productId,
+      name: overrides.name,
+      price: overrides.price,
+      discountedPrice: overrides.price,
+      discountPercent: 0,
+      inStock: true,
+      categoryName: null,
+      brandName: overrides.brandName ?? null,
+      partialUnit: false,
+      quantityInPackage: overrides.quantityInPackage ?? null,
+      productForm: overrides.productForm ?? null,
+      imageUrl: null,
+      generic: null,
+    });
+
+    // Distinct dosage forms in name
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({ productId: 1, name: "Drug X ტაბლეტი 200მგ N20", price: 5, quantityInPackage: 20 }),
+        mk({ productId: 2, name: "Drug X კაფსულა 200მგ N20", price: 5, quantityInPackage: 20 }),
+      ]).map((p) => p.productId),
+    ).toEqual([1, 2]);
+
+    // Distinct dosage forms in productForm when omitted from name
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({ productId: 1, name: "Drug X 200მგ N20", price: 5, productForm: "ტაბლეტი", quantityInPackage: 20 }),
+        mk({ productId: 2, name: "Drug X 200მგ N20", price: 4.5, productForm: "კაფსულა", quantityInPackage: 20 }),
+      ]).map((p) => p.productId),
+    ).toEqual([1, 2]);
+
+    // Distinct strengths
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({ productId: 1, name: "Ibuprofen ტაბლეტი 200მგ N20", price: 5, quantityInPackage: 20 }),
+        mk({ productId: 2, name: "Ibuprofen ტაბლეტი 400მგ N20", price: 5, quantityInPackage: 20 }),
+      ]).map((p) => p.productId),
+    ).toEqual([1, 2]);
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({ productId: 1, name: "Co-Irda ტაბლეტი 150მგ/12.5მგ N28", price: 14, quantityInPackage: 28 }),
+        mk({ productId: 2, name: "Co-Irda ტაბლეტი 300მგ/12.5მგ N28", price: 14, quantityInPackage: 28 }),
+      ]).map((p) => p.productId),
+    ).toEqual([1, 2]);
+
+    // Distinct manufacturers in name
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({ productId: 1, name: "Ibuprofen Normon ტაბლეტი 400მგ N30", price: 7, quantityInPackage: 30 }),
+        mk({ productId: 2, name: "Ibuprofen Denk ტაბლეტი 400მგ N30", price: 7, quantityInPackage: 30 }),
+      ]).map((p) => p.productId),
+    ).toEqual([1, 2]);
+
+    // Distinct brandName values when omitted from name
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({ productId: 1, name: "Ibuprofen ტაბლეტი 400მგ N30", price: 7, brandName: "Normon", quantityInPackage: 30 }),
+        mk({ productId: 2, name: "Ibuprofen ტაბლეტი 400მგ N30", price: 6.5, brandName: "Denk", quantityInPackage: 30 }),
+      ]).map((p) => p.productId),
+    ).toEqual([1, 2]);
+
+    // Branded vs unbranded when brand isn't in name
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({ productId: 1, name: "Ibuprofen ტაბლეტი 400მგ N30", price: 7, brandName: "Normon", quantityInPackage: 30 }),
+        mk({ productId: 2, name: "Ibuprofen ტაბლეტი 400მგ N30", price: 6.5, brandName: null, quantityInPackage: 30 }),
+      ]).map((p) => p.productId),
+    ).toEqual([1, 2]);
+
+    // Single-character suffix variants
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({ productId: 1, name: "Askophen L ტაბლეტი 200მგ N10", price: 2.5, quantityInPackage: 10 }),
+        mk({ productId: 2, name: "Askophen P ტაბლეტი 200მგ N10", price: 2.4, quantityInPackage: 10 }),
+      ]).map((p) => p.productId),
+    ).toEqual([1, 2]);
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({ productId: 1, name: "Vitamin B 100მგ N30", price: 8, quantityInPackage: 30 }),
+        mk({ productId: 2, name: "Vitamin C 100მგ N30", price: 8, quantityInPackage: 30 }),
+      ]).map((p) => p.productId),
+    ).toEqual([1, 2]);
+
+    // Genuine duplicate collapses to cheaper SKU even with generic vs specific productForm
+    expect(
+      dedupeImpexInternalDuplicates([
+        mk({
+          productId: 444966,
+          name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28",
+          price: 14.7,
+          productForm: "შეკვრა",
+          quantityInPackage: 28,
+        }),
+        mk({
+          productId: 506862,
+          name: "Co-Irda-კო-ირდა 300მგ+12.5მგ.ტაბლეტი N28",
+          price: 13.8,
+          productForm: "ტაბლეტი",
+          quantityInPackage: 28,
+        }),
+      ]).map((p) => p.productId),
+    ).toEqual([506862]);
+  });
+
+  it("does not collapse Impex-only items or differing pharmacy dosage forms/strengths in collapseNearDuplicates", () => {
+    const mkProduct = (
+      id: string,
+      name: string,
+      source: "impex" | "gamige",
+      store: string,
+      price: number,
+      unitPriceLabel: string,
+    ) => ({
+      id,
+      name,
+      size: null,
+      category: null,
+      storeType: "pharmacy",
+      barcode: null,
+      url: source === "impex" ? `https://myimpex.ge/product/${id}` : `https://gamige.com/p/${id}`,
+      urls:
+        source === "impex"
+          ? { impex: `https://myimpex.ge/product/${id}` }
+          : { gamige: `https://gamige.com/p/${id}` },
+      sources: [source],
+      image: null,
+      priceTrend: null,
+      cheapestStore: { store, price },
+      highestPrice: { store, price },
+      unitPrice: { price: price / 36, unit: "1tab" as const, label: unitPriceLabel },
+      storeSpread: null,
+      bestDiscount: null,
+      prices: [
+        {
+          store,
+          price,
+          oldPrice: null,
+          discountAmount: null,
+          discountPercent: null,
+          deltaFromCheapest: 0,
+          unitPrice: { price: price / 36, unit: "1tab" as const, label: unitPriceLabel },
+          sources: [source],
+        },
+      ],
+    });
+
+    // Impex-only items with long names differing only in dosage form or manufacturer
+    const impexForms = collapseNearDuplicates([
+      mkProduct("impex:1", "IBUM EXPRESS FORTE იბუმ ექსპრეს ფორტე ტაბლეტი 400მგ N36", "impex", "იმპექსი", 8.4, "0.23 ₾/ტაბ"),
+      mkProduct("impex:2", "IBUM EXPRESS FORTE იბუმ ექსპრეს ფორტე კაფსულა 400მგ N36", "impex", "იმპექსი", 8.4, "0.23 ₾/ტაბ"),
+    ]);
+    expect(impexForms).toHaveLength(2);
+
+    const impexManufacturers = collapseNearDuplicates([
+      mkProduct("impex:3", "Paracetamol პარაცეტამოლი ტაბლეტი 500მგ N20", "impex", "იმპექსი", 2.0, "0.10 ₾/ტაბ"),
+      mkProduct("impex:4", "Paracetamol პარაცეტამოლი Sopharma ტაბლეტი 500მგ N20", "impex", "იმპექსი", 2.0, "0.10 ₾/ტაბ"),
+    ]);
+    expect(impexManufacturers).toHaveLength(2);
+
+    // Non-Impex (gamige) pharmacy items with distinct dosage forms or strengths
+    const gamigeForms = collapseNearDuplicates([
+      mkProduct("g:1", "იბუპროფენი დენკი ტაბლეტი 400მგ N36", "gamige", "ავერსი", 8.4, "0.23 ₾/ტაბ"),
+      mkProduct("g:2", "იბუპროფენი დენკი კაფსულა 400მგ N36", "gamige", "ავერსი", 8.4, "0.23 ₾/ტაბ"),
+    ]);
+    expect(gamigeForms).toHaveLength(2);
+
+    const gamigeStrengths = collapseNearDuplicates([
+      mkProduct("g:3", "იბუპროფენი დენკი ტაბლეტი 200მგ N36", "gamige", "ავერსი", 8.4, "0.23 ₾/ტაბ"),
+      mkProduct("g:4", "იბუპროფენი დენკი ტაბლეტი 400მგ N36", "gamige", "ავერსი", 8.4, "0.23 ₾/ტაბ"),
+    ]);
+    expect(gamigeStrengths).toHaveLength(2);
+  });
+
+  it("matches spot-checked Georgian generics (paracetamol, omeprazole, diclofenac) and rejects esomeprazole noise", () => {
+    expect(
+      scoreImpexProduct(
+        { name: "Panadol-პანადოლი ტაბლეტი 500მგ N24", generic: "Paracetamol (Acetaminophen)" },
+        ["პარაცეტამოლი"],
+      ),
+    ).toEqual({ score: 1, matchedAllTokens: true });
+
+    expect(
+      scoreImpexProduct(
+        { name: "Omezee-ომეზი კაფსულა 20მგ N10", generic: "Omeprazole (Omeprazole)" },
+        ["ომეპრაზოლი"],
+      ),
+    ).toEqual({ score: 1, matchedAllTokens: true });
+
+    expect(
+      scoreImpexProduct(
+        {
+          name: "Esomeprazole-40-ესომეპრაზოლი-40 ტაბლეტი 40მგ N28",
+          generic: "Esomeprazole (Esomeprazole magnesium trihydrate)",
+        },
+        ["ომეპრაზოლი"],
+      ),
+    ).toEqual({ score: 0, matchedAllTokens: false });
+
+    expect(
+      scoreImpexProduct(
+        {
+          name: "TURKTIPSAN DIKLOFENAK-ტურქტიპსან დიკლოფენაკ ნატრიუმი ამპულა 75მგ/3მლ 3მლ N10",
+          generic: "Diclofenac (Diclofenac Sodium)",
+        },
+        ["დიკლოფენაკი"],
+      ),
+    ).toEqual({ score: 1, matchedAllTokens: true });
   });
 });

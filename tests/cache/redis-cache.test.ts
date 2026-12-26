@@ -229,4 +229,43 @@ describe("TieredRedisCacheStore", () => {
     expect(await l1.get("gamige:search:q=tea")).toBeUndefined();
     warnSpy.mockRestore();
   });
+
+  it("skips L2 Redis write for empty impex search payloads and persists non-empty with 15m TTL", async () => {
+    const nowMs = 1_700_000_000_000;
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResp({ result: "OK" }));
+    const l1 = new InMemoryCacheStore({ defaultTtlMs: 60_000, now: () => nowMs });
+    const cache = new TieredRedisCacheStore({
+      l1,
+      redis: { url: "https://redis.example.com", token: "tok" },
+      fetchFn: fetchMock,
+      now: () => nowMs,
+    });
+
+    await cache.set(
+      "impex:search:q=empty",
+      { products: [], totalCount: 0, pageNumber: 1, pageSize: 60, totalPages: 0 },
+      30_000,
+    );
+    await cache.flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await cache.set(
+      "impex:search:q=ibuprofen",
+      {
+        products: [{ productId: 1, name: "Ibuprofen" }],
+        totalCount: 1,
+        pageNumber: 1,
+        pageSize: 60,
+        totalPages: 1,
+      },
+      180_000,
+    );
+    await cache.flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as string[];
+    expect(body[0]).toBe("SET");
+    expect(body[1]).toBe("mcp:cache:impex:search:q=ibuprofen");
+    expect(JSON.parse(body[2]!).expiresAt).toBe(nowMs + 900_000);
+    expect(body[4]).toBe("4500000");
+  });
 });

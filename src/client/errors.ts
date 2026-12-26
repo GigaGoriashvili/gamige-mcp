@@ -76,6 +76,22 @@ export class UpstreamTimeoutError extends Error {
   }
 }
 
+export class UpstreamCircuitOpenError extends Error {
+  readonly url: string;
+  readonly retryAfterSeconds: number;
+  readonly service: string;
+
+  constructor(url: string, retryAfterSeconds: number, service = "Upstream") {
+    super(
+      `${service} API circuit breaker is open (retry after ${retryAfterSeconds}s): ${url}`,
+    );
+    this.name = "UpstreamCircuitOpenError";
+    this.url = url;
+    this.retryAfterSeconds = retryAfterSeconds;
+    this.service = service;
+  }
+}
+
 export function isTransientUpstreamError(error: unknown): boolean {
   if (
     error instanceof UpstreamTimeoutError ||
@@ -155,5 +171,46 @@ export class DazogeTimeoutError extends UpstreamTimeoutError {
   constructor(url: string, timeoutMs: number) {
     super(url, timeoutMs, "Dazoge");
     this.name = "DazogeTimeoutError";
+  }
+}
+
+export class ImpexApiError extends UpstreamApiError {
+  constructor(message: string, status: number, url: string, bodySnippet = "") {
+    super(message, status, url, bodySnippet, "Impex");
+    this.name = "ImpexApiError";
+  }
+}
+
+export class ImpexRateLimitError extends UpstreamRateLimitError {
+  constructor(url: string, retryAfterSeconds?: number, bodySnippet = "") {
+    super(url, retryAfterSeconds, bodySnippet, "Impex");
+    this.name = "ImpexRateLimitError";
+  }
+}
+
+export class ImpexUnexpectedResponseError extends UpstreamUnexpectedResponseError {
+  constructor(
+    message: string,
+    status: number,
+    url: string,
+    contentType = "",
+    bodySnippet = "",
+  ) {
+    super(message, status, url, contentType, bodySnippet, "Impex");
+    this.name = "ImpexUnexpectedResponseError";
+  }
+}
+
+export class ImpexTimeoutError extends UpstreamTimeoutError {
+  constructor(url: string, timeoutMs: number) {
+    super(url, timeoutMs, "Impex");
+    this.name = "ImpexTimeoutError";
+  }
+}
+
+export class ImpexCircuitOpenError extends UpstreamCircuitOpenError {
+  constructor(url: string, retryAfterSeconds: number) {
+    super(url, retryAfterSeconds, "Impex");
+    this.name = "ImpexCircuitOpenError";
   }
 }

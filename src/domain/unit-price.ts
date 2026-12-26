@@ -125,6 +125,28 @@ function isPrecededByWholesalePieceMarker(
 const ERP_CARTON_RE =
   /\d+(?:\.\d+)?\s*\*\s*\d+(?:\.\d+)?\s*(?:კგ|kg|გრ|გრამი|გრამ|გ|g|ლიტრი|ლიტრ|ლ\.?|l|მლ|ml)(?![ა-ჰa-zA-Z])/i;
 
+// Pharmaceutical concentration expressions (e.g. "100მგ/5მლ", "708მგ/100მლ", "0.1გრ /100მლ", "0.15მგ/დოზა")
+const DOSAGE_CONCENTRATION_RE =
+  /\d+(?:\.\d+)?\s*(?:მგ|mg|მკგ|mcg|µg|μg|სე|iu|გრ|გრამი|გ|g)\s*\/\s*(?:\d+(?:\.\d+)?\s*)?(?:მლ|ml|გრ|გ|g|დოზა|dose)(?![ა-ჰa-zA-Z])/gi;
+
+const DOSAGE_CONCENTRATION_DENOM_VOL_RE =
+  /\d+(?:\.\d+)?\s*(?:მგ|mg|მკგ|mcg|µg|μg|სე|iu|გრ|გრამი|გ|g)\s*\/\s*(\d+(?:\.\d+)?)\s*(მლ|ml|ლ\.?|l)(?![ა-ჰa-zA-Z])/gi;
+
+// Baby/diaper target weight ranges (e.g. "11-16კგ", "9-15კგ", "15+კგ")
+const WEIGHT_RANGE_RE =
+  /\d+(?:\.\d+)?\s*[-–—]\s*\d+(?:\.\d+)?\s*(?:კგ|kg)(?![ა-ჰa-zA-Z])/gi;
+const WEIGHT_PLUS_RE = /\d+(?:\.\d+)?\s*\+\s*(?:კგ|kg)(?![ა-ჰa-zA-Z])/gi;
+
+const DIAPER_PRODUCT_RE =
+  /(?:საფენ|პამპერს|pampers|huggies|ჰაგის|libero|ლიბერო|ბავშვის\s+ტრუს|ტრუსი.*(?:S\d|N\d|კგ|kg)|diaper)/i;
+
+const EXPLICIT_TABLET_RE = /(?:ტაბლეტ|ტაბ\.|აბი|კაფსულ|დრაჟე|პასტილ|tablet|capsul)/i;
+const NON_TABLET_PACK_RE =
+  /(?:ამპულ|ფლაკონ|საფენ|პამპერს|pampers|huggies|ჰაგის|ტრუსი|ხელსახოც|სანთელ|სუპოზიტორ|შპრიც|პლასტირ|ნემს|პაკეტ|საშეტ|ბამბ|პრეზერვატივ|ტესტ|ნიღაბ|ხელთათმან|სუსპენზი|სიროფ|ხსნარ|wipes|diaper|ampoul|suppositor|sachet|syringe)/i;
+
+const PHARMACY_DOSE_FORM_RE =
+  /(?:ამპულ|ფლაკონ|ტაბლეტ|კაფსულ|სანთელ|სუპოზიტორ|საშეტ|სუსპენზია|დრაჟე|ampoul|tablet|capsul|suppositor|sachet)/i;
+
 // 1. Multipack weight or volume: e.g. "2x500მლ", "6×1.5ლ", "4 x 125გრ"
 // Note: "*" is intentionally excluded because Georgian retail ERP imports use "*"
 // for wholesale carton counts (e.g. "16*130გ", "10*1კგ") while pricing a single unit.
@@ -143,12 +165,58 @@ const VOLUME_RE =
 const TAB_RE =
   /(\d+)\s*(ტაბლეტი|ტაბ\.?|აბი|კაფსულა|კაფს\.?|tablets?|tabs?|capsules?|caps?)(?![ა-ჰa-zA-Z])/gi;
 
-// 4b. Pack notation: N20, №30 (only when count >= 6 or pharmacy sector)
-const PACK_N_RE = /(?:^|[\s/(\[-])(?:N|№)\s*(\d+)(?![ა-ჰa-zA-Z\d])/g;
+// 4b. Pack notation: N20, .N28, №30, #50 (only when count >= 6 or pharmacy sector)
+const PACK_N_RE = /(?:^|[\s/(\[.,-])(?:N|№|#)\s*(\d+)(?![ა-ჰa-zA-Z\d])/g;
 
 // 5. Piece / unit count
 const PIECE_RE =
   /(\d+)\s*(ცალი|ცალ|ც\.?|pcs?|pieces?|პაკეტი|პაკ\.?|ამპულა|ფლაკონი)(?![ა-ჰa-zA-Z])/gi;
+
+function packUnitForText(text: string): "1tab" | "1pc" {
+  return NON_TABLET_PACK_RE.test(text) && !EXPLICIT_TABLET_RE.test(text)
+    ? "1pc"
+    : "1tab";
+}
+
+/**
+ * Infers whether a structured pharmacy package quantity represents tablets/capsules
+ * ("1tab") or discrete pieces/ampoules/diapers/sachets ("1pc").
+ */
+export function unitFromPharmacyForm(
+  name: string,
+  productForm?: string | null,
+): "1tab" | "1pc" {
+  if (EXPLICIT_TABLET_RE.test(name)) {
+    return "1tab";
+  }
+  const combined = productForm ? `${name} ${productForm}` : name;
+  if (NON_TABLET_PACK_RE.test(combined)) {
+    return "1pc";
+  }
+  if (productForm && EXPLICIT_TABLET_RE.test(productForm)) {
+    return "1tab";
+  }
+  return "1tab";
+}
+
+function hasMatchingConcentrationDenominatorVolume(
+  name: string,
+  volumeLiters: number,
+): boolean {
+  const normalized = normalizeText(name);
+  DOSAGE_CONCENTRATION_DENOM_VOL_RE.lastIndex = 0;
+  for (const match of normalized.matchAll(DOSAGE_CONCENTRATION_DENOM_VOL_RE)) {
+    const amount = toNumber(match[1]!);
+    const denomLiters = convertVolumeAmount(amount, match[2]!);
+    if (
+      denomLiters !== null &&
+      Math.abs(denomLiters - volumeLiters) <= Math.max(denomLiters, volumeLiters) * 0.01
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function parseFromSingleText(
   rawText: string,
@@ -160,15 +228,22 @@ function parseFromSingleText(
     return null;
   }
 
+  const isDiaper = DIAPER_PRODUCT_RE.test(normalized);
+  const normalizedStoreType = storeType?.trim().toLowerCase() || "";
+  const isPharmacy = normalizedStoreType === "pharmacy";
+
   // When multipacks are disallowed (e.g. "1 ცალი" SKU whose name carries a case count
   // like "6x50მლ"), strip the leading count+operator so WEIGHT_RE/VOLUME_RE can match
   // the single-unit amount without being blocked by the preceding "x".
-  const baseText = allowMultipack
+  const baseText = (allowMultipack
     ? normalized
     : normalized.replace(
         /\d+\s*[x×х]\s*(?=\d+(?:\.\d+)?\s*(?:კგ|kg|გრ|გრამი|გრამ|გ|g|ლიტრი|ლიტრ|ლ\.?|l|მლ|ml)(?![ა-ჰa-zA-Z]))/gi,
         "",
-      );
+      ))
+    .replace(DOSAGE_CONCENTRATION_RE, " ")
+    .replace(WEIGHT_RANGE_RE, " ")
+    .replace(WEIGHT_PLUS_RE, " ");
 
   // Normalize reversed ERP carton notation on large units (e.g. "1*12 ლ" -> "1 ლ", "0.5*24 ლ" -> "0.5 ლ").
   const text = baseText.replace(
@@ -215,15 +290,30 @@ function parseFromSingleText(
     }
   }
 
-  // 2. Single weight
+  // 2. Single weight (skip kg baby-weight labels on diapers/training pants)
   WEIGHT_RE.lastIndex = 0;
   for (const match of text.matchAll(WEIGHT_RE)) {
     const idx = match.index ?? 0;
     if (isPrecededByNumberOrLetter(text, idx)) continue;
+    const unitTok = match[2]!.toLowerCase();
+    if (isDiaper && (unitTok === "კგ" || unitTok === "kg")) continue;
     const amount = toNumber(match[1]!);
     const grams = convertWeightAmount(amount, match[2]!);
     if (grams !== null) {
       const parsed = weightToParsed(grams, match[0]);
+      if (parsed) return parsed;
+    }
+  }
+
+  // 2b. Multi-unit pharmacy dose packs take precedence over per-ampoule/per-sachet volume
+  // (e.g. "Analgin ამპულა 50% 2მლ N10" -> 10 pcs, "leniref სუსპენზია 15მლ N24" -> 24 pcs).
+  const hasDoseForm = PHARMACY_DOSE_FORM_RE.test(normalized);
+  if (hasDoseForm && (isPharmacy || !normalizedStoreType)) {
+    PACK_N_RE.lastIndex = 0;
+    for (const match of normalized.matchAll(PACK_N_RE)) {
+      const count = toNumber(match[1]!);
+      if (count < 2 || (isDiaper && count <= 7)) continue;
+      const parsed = countToParsed(count, packUnitForText(normalized), match[0].trim());
       if (parsed) return parsed;
     }
   }
@@ -251,15 +341,14 @@ function parseFromSingleText(
     if (parsed) return parsed;
   }
 
-  // 4b. N20 / №30 pharmacy pack notation
-  const normalizedStoreType = storeType?.trim().toLowerCase() || "";
-  const isPharmacy = normalizedStoreType === "pharmacy";
+  // 4b. N20 / .N28 / №30 / #50 pharmacy pack notation
   if (isPharmacy || !normalizedStoreType) {
     PACK_N_RE.lastIndex = 0;
     for (const match of text.matchAll(PACK_N_RE)) {
       const count = toNumber(match[1]!);
+      if (isDiaper && count <= 7) continue;
       if (isPharmacy || count >= 6) {
-        const parsed = countToParsed(count, "1tab", match[0].trim());
+        const parsed = countToParsed(count, packUnitForText(normalized), match[0].trim());
         if (parsed) return parsed;
       }
     }
@@ -297,6 +386,22 @@ export function parseProductQuantity(input: {
           fromName &&
           fromName.unit === fromSize.unit &&
           fromSize.standardUnits > fromName.standardUnits
+        ) {
+          return fromName;
+        }
+      }
+      // Upstream sources (e.g. dazoge.info) may extract a syrup concentration denominator
+      // (e.g. "100მგ/5მლ" -> volume: "0.005 ლ") instead of the bottle volume ("200მლ").
+      if (
+        fromSize.unit === "1L" &&
+        input.name &&
+        hasMatchingConcentrationDenominatorVolume(input.name, fromSize.standardUnits)
+      ) {
+        const fromName = parseFromSingleText(input.name, input.storeType);
+        if (
+          fromName &&
+          fromName.unit === "1L" &&
+          fromName.standardUnits > fromSize.standardUnits
         ) {
           return fromName;
         }

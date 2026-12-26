@@ -48,6 +48,13 @@ function defaultShouldWriteL2(key: string, value: unknown): boolean {
       return false;
     }
   }
+  // Never persist empty impex search results in L2 Redis (site is in test mode; avoid poisoning L2).
+  if (key.startsWith("impex:search:") && value && typeof value === "object") {
+    const products = (value as { products?: unknown }).products;
+    if (Array.isArray(products) && products.length === 0) {
+      return false;
+    }
+  }
   return true;
 }
 
