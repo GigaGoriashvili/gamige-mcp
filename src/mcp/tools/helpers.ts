@@ -17,10 +17,10 @@ export const LANG_SCHEMA = z
   .describe("Response language code (ka, en, ru, hy). Defaults to 'ka'.");
 
 export const GAMIGE_ONLY_COVERAGE_NOTE =
-  "This result is sourced exclusively from gamige.com; coverage is limited to gamige.com and does not include dazoge.info-only stores.";
+  "This result is sourced exclusively from gamige.com; coverage is limited to gamige.com and does not include dazoge.info-only or myimpex.ge stores.";
 
 export const GAMIGE_ONLY_TOOL_DISCLAIMER =
-  " Coverage limitation: data comes exclusively from gamige.com (does not include dazoge.info-only stores).";
+  " Coverage limitation: data comes exclusively from gamige.com (does not include dazoge.info-only or myimpex.ge stores).";
 
 export function jsonResult(payload: unknown): CallToolResult {
   return {

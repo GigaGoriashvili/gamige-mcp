@@ -1,4 +1,16 @@
-import { DAZOGE_SLUG_SET } from "./dazoge-slugs.js";
+import {
+  DAZOGE_ID_PREFIX,
+  isStandardBarcode,
+  makeDazogeCompositeId,
+  parseCompositeProductId,
+} from "./product-id.js";
+
+export {
+  DAZOGE_ID_PREFIX,
+  isStandardBarcode,
+  makeDazogeCompositeId,
+  parseCompositeProductId,
+};
 
 export interface DazogeSearchStore {
   name: string;
@@ -45,8 +57,6 @@ export interface DazogeSearchParams {
   retryOnEmpty?: boolean;
 }
 
-export const DAZOGE_ID_PREFIX = "dazoge:";
-
 export function tetriToGel(tetri: number): number {
   return Math.round(tetri) / 100;
 }
@@ -66,10 +76,6 @@ export function extractDazogeProductId(href: string): string | null {
   }
 }
 
-export function isStandardBarcode(id: string): boolean {
-  return /^\d{8,14}$/.test(id.trim());
-}
-
 export function buildDazogeProductUrl(baseUrl: string, href: string): string {
   const normalizedBase = baseUrl.replace(/\/+$/, "");
   if (!href) {
@@ -80,57 +86,4 @@ export function buildDazogeProductUrl(baseUrl: string, href: string): string {
   }
   const normalizedHref = href.startsWith("/") ? href : `/${href}`;
   return `${normalizedBase}${normalizedHref}`;
-}
-
-export function makeDazogeCompositeId(rawId: string): string {
-  const trimmed = rawId.trim();
-  return trimmed.startsWith(DAZOGE_ID_PREFIX)
-    ? trimmed
-    : `${DAZOGE_ID_PREFIX}${trimmed}`;
-}
-
-const EXTRA_DAZOGE_SYNTHETIC_PREFIXES: ReadonlySet<string> = new Set(["8000v"]);
-
-function looksLikeDazogeSyntheticId(id: string): boolean {
-  const underscoreIdx = id.indexOf("_");
-  if (underscoreIdx <= 0) {
-    return false;
-  }
-  const prefix = id.slice(0, underscoreIdx).toLowerCase();
-  if (
-    DAZOGE_SLUG_SET.has(prefix) ||
-    EXTRA_DAZOGE_SYNTHETIC_PREFIXES.has(prefix)
-  ) {
-    return true;
-  }
-  // Handle multi-word slugs like ori_nabiji_1234 or sufta_saxli_5678
-  for (const slug of DAZOGE_SLUG_SET) {
-    if (slug.includes("_") && id.toLowerCase().startsWith(`${slug}_`)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function parseCompositeProductId(id: string): {
-  source: "dazoge" | "gamige";
-  rawId: string;
-} {
-  const trimmed = id.trim();
-  if (trimmed.startsWith(DAZOGE_ID_PREFIX)) {
-    return {
-      source: "dazoge",
-      rawId: trimmed.slice(DAZOGE_ID_PREFIX.length).trim(),
-    };
-  }
-  if (looksLikeDazogeSyntheticId(trimmed)) {
-    return {
-      source: "dazoge",
-      rawId: trimmed,
-    };
-  }
-  return {
-    source: "gamige",
-    rawId: trimmed,
-  };
 }

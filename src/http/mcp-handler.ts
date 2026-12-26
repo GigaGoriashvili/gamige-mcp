@@ -3,6 +3,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { CacheStore } from "../cache/cache-store.js";
 import type { DazogeApiClient } from "../client/dazoge-client.js";
 import type { GamigeApiClient } from "../client/gamige-client.js";
+import type { ImpexApiClient } from "../client/impex-client.js";
 import type { AlertService } from "../monitoring/alerts.js";
 import { createGamigeMcpServer } from "../mcp/server.js";
 import { authenticateRequest, type AuthTokenEntry } from "./auth.js";
@@ -10,9 +11,11 @@ import { authenticateRequest, type AuthTokenEntry } from "./auth.js";
 export interface StatelessMcpHandlerOptions {
   client: GamigeApiClient;
   dazogeClient?: DazogeApiClient | null;
+  impexClient?: ImpexApiClient | null;
   cache?: CacheStore | null;
   baseUrl?: string;
   dazogeBaseUrl?: string;
+  impexBaseUrl?: string;
   serverName?: string;
   serverVersion?: string;
   alertService?: AlertService | null;
@@ -150,6 +153,8 @@ export function createStatelessMcpHandler(
       baseUrl: options.baseUrl,
       dazogeClient: options.dazogeClient,
       dazogeBaseUrl: options.dazogeBaseUrl,
+      impexClient: options.impexClient,
+      impexBaseUrl: options.impexBaseUrl,
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,

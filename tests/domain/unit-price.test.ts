@@ -453,4 +453,98 @@ describe("unit-price", () => {
       parseProductQuantity({ name: "ასპირინი N4", storeType: "pharmacy" }),
     ).toMatchObject({ unit: "1tab", standardUnits: 4 });
   });
+
+  it("parses dot/hash pharmacy packs, concentrations, ampoules, and baby diapers accurately", () => {
+    expect(
+      parseProductQuantity({
+        name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1tab", standardUnits: 28 });
+    expect(
+      parseProductQuantity({
+        name: "Hartil-D ტაბლეტი 5მგ/25მგ.N30",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1tab", standardUnits: 30 });
+    expect(
+      parseProductQuantity({
+        name: "IBUPROFEN-იბუპროფენი ტაბლეტი 200მგ.N50",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1tab", standardUnits: 50 });
+    expect(
+      parseProductQuantity({
+        name: "კო-ირდა ტაბლეტი 300მგ+12.5მგ #28",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1tab", standardUnits: 28 });
+    expect(
+      parseProductQuantity({
+        name: "იბუპროფენი დენკი ტაბლეტი 400მგ #100",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1tab", standardUnits: 100 });
+
+    // Syrups/suspensions strip concentration denominator so bottle volume wins
+    expect(
+      parseProductQuantity({
+        name: "Syafen-სიაფენი სუსპენზია 100მგ/5მლ 120მლ",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1L", standardUnits: 0.12 });
+    expect(
+      parseProductQuantity({
+        size: "0.005 ლ",
+        name: "ნუროფენი საბავშვო სუსპენზია ორალური 100მგ/5მლ 200მლ ფლაკონი #1",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1L", standardUnits: 0.2 });
+
+    // Multi-unit ampoule/sachet/vial dose packs take precedence over per-unit volume
+    expect(
+      parseProductQuantity({
+        name: "Analgin-ანალგინი ამპულა 50% 2მლ N10",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 10 });
+    expect(
+      parseProductQuantity({
+        name: "leniref-ლენირეფი სუსპენზია 15მლ N24",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 24 });
+    expect(
+      parseProductQuantity({
+        name: "Gynenorm-გინენორმი ვაგინ.ხსნარი ფლაკონი 0.1გრ  /100მლ   N5",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 5 });
+
+    // Diapers and wet wipes: skip baby kg labels, tag 1pc, reject size codes <= 7
+    expect(
+      parseProductQuantity({
+        name: "Pampers - პამპერსი ბავშვის საფენი 11-16კგ Junior S5 N11",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 11 });
+    expect(
+      parseProductQuantity({
+        name: "Pampers - პამპერსი ბავშვის ტრუსი Jumbo 15კგ. S6 N44",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 44 });
+    expect(
+      parseProductQuantity({
+        name: "Pampers - პამპერსი სველი ხელსახოცი N52",
+        storeType: "pharmacy",
+      }),
+    ).toMatchObject({ unit: "1pc", standardUnits: 52 });
+    expect(
+      parseProductQuantity({
+        name: "საფენი N5",
+        storeType: "pharmacy",
+      }),
+    ).toBeNull();
+  });
 });

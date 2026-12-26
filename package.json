@@ -1,7 +1,7 @@
 {
   "name": "gamige-mcp",
   "version": "0.1.0",
-  "description": "MCP aggregator server combining gamige.com and dazoge.info for Georgian retail price comparison, discounts, nutrition, fuel prices, mobile tariffs, and nearest branches.",
+  "description": "MCP aggregator server combining gamige.com, dazoge.info, and myimpex.ge for Georgian retail price comparison, discounts, nutrition, fuel prices, mobile tariffs, and nearest branches.",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"

@@ -11,6 +11,13 @@ import {
 } from "../client/dazoge-types.js";
 import { UpstreamApiError } from "../client/errors.js";
 import type { GamigeApiClient } from "../client/gamige-client.js";
+import type { ImpexApiClient } from "../client/impex-client.js";
+import {
+  buildImpexProductUrl,
+  IMPEX_CANONICAL_STORE,
+  makeImpexCompositeId,
+  type ImpexProductDto,
+} from "../client/impex-types.js";
 import type {
   GamigeCompareResponse,
   GamigeLang,
@@ -30,6 +37,7 @@ import {
   findStoreDefinition,
   isDazogeSectorSupported,
   isGamigeSectorSupported,
+  isImpexSectorSupported,
   normalizeStoreKey,
   resolveStoreQuery,
   type DataSource,
@@ -39,6 +47,7 @@ import {
   computeUnitPrice,
   isSuspectedWholesalePerKgPricing,
   parseProductQuantity,
+  unitFromPharmacyForm,
   type ParsedQuantity,
   type UnitPriceContext,
 } from "./unit-price.js";
@@ -66,6 +75,11 @@ export interface RawStoreOffer {
   inStock: boolean;
   url: string | null;
   tradeInPrice: number | null;
+}
+
+export interface SourceStoreOffers {
+  source: DataSource;
+  offers: RawStoreOffer[];
 }
 
 export interface MergedStoreOffersResult {
@@ -127,6 +141,8 @@ export interface AggregatedSearchResult {
 export interface PriceAggregatorOptions {
   gamigeBaseUrl?: string;
   dazogeBaseUrl?: string;
+  impexClient?: ImpexApiClient | null;
+  impexBaseUrl?: string;
 }
 
 const PRICE_CONFLICT_NOTE =
@@ -160,100 +176,76 @@ function pickBestOldPrice(
   return Math.max(va, vb);
 }
 
+function normalizeSourceOffersByStore(
+  offers: readonly RawStoreOffer[],
+): Map<string, RawStoreOffer> {
+  const byStore = new Map<string, RawStoreOffer>();
+  for (const offer of offers) {
+    if (!Number.isFinite(offer.price) || offer.price <= 0) continue;
+    const store = canonicalizeStoreName(offer.store);
+    const price = normalizePrice(offer.price);
+    if (price <= 0) continue;
+    const normalized: RawStoreOffer = {
+      ...offer,
+      store,
+      price,
+      oldPrice: validOldPrice(price, offer.oldPrice),
+    };
+    const existing = byStore.get(store);
+    const incomingBetter =
+      !existing ||
+      (normalized.inStock !== existing.inStock
+        ? normalized.inStock
+        : normalized.price < existing.price);
+    if (incomingBetter) {
+      byStore.set(store, {
+        ...normalized,
+        url: normalized.url ?? existing?.url ?? null,
+        tradeInPrice: normalized.tradeInPrice ?? existing?.tradeInPrice ?? null,
+        oldPrice:
+          normalized.oldPrice ?? validOldPrice(normalized.price, existing?.oldPrice),
+      });
+    } else if (existing) {
+      byStore.set(store, {
+        ...existing,
+        url: existing.url ?? normalized.url ?? null,
+        tradeInPrice: existing.tradeInPrice ?? normalized.tradeInPrice ?? null,
+        oldPrice:
+          existing.oldPrice ?? validOldPrice(existing.price, normalized.oldPrice),
+      });
+    }
+  }
+  return byStore;
+}
+
 /**
- * Merges store offers from gamige.com and dazoge.info using canonical Georgian names:
- * - Same canonical store + same price:
- *   - Only one source in stock -> emit only the in-stock source (preserving gamige URL metadata).
- *   - Same inStock state in both -> deduplicated single entry with sources ["gamige", "dazoge"].
- * - Same canonical store + different prices:
- *   - Both in stock -> BOTH entries emitted with priceConflict: true plus a priceConflicts summary.
- *   - Only one source in stock -> emit only the in-stock source (no conflict, preserving gamige URL metadata).
- *   - Neither in stock -> deduplicated single entry (prefer gamige, inStock: false, no conflict).
+ * Merges store offers from N upstream sources using canonical Georgian names:
+ * - Single source -> emit directly (preserving source URL & trade-in metadata).
+ * - Multiple sources for the same canonical store:
+ *   - 0 in stock -> deduplicated single entry (prefer first source, inStock: false, no conflict).
+ *   - 1 in stock -> emit only the in-stock source (preserving fallback URL/trade-in metadata, no conflict).
+ *   - 2+ in stock with matching prices (within 0.005 GEL) -> single deduplicated entry listing all matching sources.
+ *   - 2+ in stock with differing prices -> emit all in-stock entries with priceConflict: true plus a priceConflicts summary.
  */
-export function mergeStorePrices(
-  gamigeOffers: RawStoreOffer[],
-  dazogeOffers: RawStoreOffer[],
+export function mergeMultiSourceStorePrices(
+  sourceGroups: readonly SourceStoreOffers[],
   quantity: ParsedQuantity | null = null,
   unitContext?: UnitPriceContext,
 ): MergedStoreOffersResult {
-  const gamigeByStore = new Map<string, RawStoreOffer>();
-  for (const offer of gamigeOffers) {
-    if (!Number.isFinite(offer.price) || offer.price <= 0) continue;
-    const store = canonicalizeStoreName(offer.store);
-    const price = normalizePrice(offer.price);
-    if (price <= 0) continue;
-    const normalized: RawStoreOffer = {
-      ...offer,
-      store,
-      price,
-      oldPrice: validOldPrice(price, offer.oldPrice),
-    };
-    const existing = gamigeByStore.get(store);
-    const incomingBetter =
-      !existing ||
-      (normalized.inStock !== existing.inStock
-        ? normalized.inStock
-        : normalized.price < existing.price);
-    if (incomingBetter) {
-      gamigeByStore.set(store, {
-        ...normalized,
-        url: normalized.url ?? existing?.url ?? null,
-        tradeInPrice: normalized.tradeInPrice ?? existing?.tradeInPrice ?? null,
-        oldPrice:
-          normalized.oldPrice ?? validOldPrice(normalized.price, existing?.oldPrice),
-      });
-    } else if (existing) {
-      gamigeByStore.set(store, {
-        ...existing,
-        url: existing.url ?? normalized.url ?? null,
-        tradeInPrice: existing.tradeInPrice ?? normalized.tradeInPrice ?? null,
-        oldPrice:
-          existing.oldPrice ?? validOldPrice(existing.price, normalized.oldPrice),
-      });
+  const normalizedGroups: Array<{
+    source: DataSource;
+    byStore: Map<string, RawStoreOffer>;
+  }> = sourceGroups.map((group) => ({
+    source: group.source,
+    byStore: normalizeSourceOffersByStore(group.offers),
+  }));
+
+  const allStores = new Set<string>();
+  for (const group of normalizedGroups) {
+    for (const store of group.byStore.keys()) {
+      allStores.add(store);
     }
   }
-
-  const dazogeByStore = new Map<string, RawStoreOffer>();
-  for (const offer of dazogeOffers) {
-    if (!Number.isFinite(offer.price) || offer.price <= 0) continue;
-    const store = canonicalizeStoreName(offer.store);
-    const price = normalizePrice(offer.price);
-    if (price <= 0) continue;
-    const normalized: RawStoreOffer = {
-      ...offer,
-      store,
-      price,
-      oldPrice: validOldPrice(price, offer.oldPrice),
-    };
-    const existing = dazogeByStore.get(store);
-    const incomingBetter =
-      !existing ||
-      (normalized.inStock !== existing.inStock
-        ? normalized.inStock
-        : normalized.price < existing.price);
-    if (incomingBetter) {
-      dazogeByStore.set(store, {
-        ...normalized,
-        url: normalized.url ?? existing?.url ?? null,
-        tradeInPrice: normalized.tradeInPrice ?? existing?.tradeInPrice ?? null,
-        oldPrice:
-          normalized.oldPrice ?? validOldPrice(normalized.price, existing?.oldPrice),
-      });
-    } else if (existing) {
-      dazogeByStore.set(store, {
-        ...existing,
-        url: existing.url ?? normalized.url ?? null,
-        tradeInPrice: existing.tradeInPrice ?? normalized.tradeInPrice ?? null,
-        oldPrice:
-          existing.oldPrice ?? validOldPrice(existing.price, normalized.oldPrice),
-      });
-    }
-  }
-
-  const allStores = new Set<string>([
-    ...gamigeByStore.keys(),
-    ...dazogeByStore.keys(),
-  ]);
 
   const rawMerged: Array<
     Omit<CompareStoreDetail, "delta" | "discountAmount" | "discountPercent" | "unitPrice">
@@ -261,135 +253,114 @@ export function mergeStorePrices(
   const priceConflicts: PriceConflictSummary[] = [];
 
   for (const store of allStores) {
-    const g = gamigeByStore.get(store);
-    const d = dazogeByStore.get(store);
-
-    if (g && !d) {
-      rawMerged.push({
-        store,
-        price: g.price,
-        oldPrice: g.oldPrice,
-        inStock: g.inStock,
-        url: g.url,
-        tradeInPrice: g.tradeInPrice,
-        sources: ["gamige"],
-      });
-      continue;
-    }
-
-    if (!g && d) {
-      rawMerged.push({
-        store,
-        price: d.price,
-        oldPrice: d.oldPrice,
-        inStock: d.inStock,
-        url: null,
-        tradeInPrice: null,
-        sources: ["dazoge"],
-      });
-      continue;
-    }
-
-    if (g && d) {
-      if (Math.abs(g.price - d.price) < 0.005) {
-        // Same price across sources -> prefer the single in-stock source if only one is in stock,
-        // otherwise deduplicate cleanly.
-        if (g.inStock && !d.inStock) {
-          rawMerged.push({
-            store,
-            price: g.price,
-            oldPrice: g.oldPrice,
-            inStock: true,
-            url: g.url,
-            tradeInPrice: g.tradeInPrice,
-            sources: ["gamige"],
-          });
-        } else if (!g.inStock && d.inStock) {
-          rawMerged.push({
-            store,
-            price: d.price,
-            oldPrice: d.oldPrice,
-            inStock: true,
-            url: g.url,
-            tradeInPrice: g.tradeInPrice,
-            sources: ["dazoge"],
-          });
-        } else {
-          rawMerged.push({
-            store,
-            price: g.price,
-            oldPrice: pickBestOldPrice(g.price, g.oldPrice, d.oldPrice),
-            inStock: g.inStock,
-            url: g.url,
-            tradeInPrice: g.tradeInPrice,
-            sources: ["gamige", "dazoge"],
-          });
-        }
-      } else if (g.inStock && !d.inStock) {
-        // Only gamige is in stock -> show only gamige, no conflict.
-        rawMerged.push({
-          store,
-          price: g.price,
-          oldPrice: g.oldPrice,
-          inStock: true,
-          url: g.url,
-          tradeInPrice: g.tradeInPrice,
-          sources: ["gamige"],
-        });
-      } else if (!g.inStock && d.inStock) {
-        // Only dazoge is in stock -> show only dazoge (preserve gamige URL metadata), no conflict.
-        rawMerged.push({
-          store,
-          price: d.price,
-          oldPrice: d.oldPrice,
-          inStock: true,
-          url: g.url,
-          tradeInPrice: g.tradeInPrice,
-          sources: ["dazoge"],
-        });
-      } else if (!g.inStock && !d.inStock) {
-        // Neither source is in stock -> deduplicate cleanly (prefer gamige), no conflict.
-        rawMerged.push({
-          store,
-          price: g.price,
-          oldPrice: pickBestOldPrice(g.price, g.oldPrice, d.oldPrice),
-          inStock: false,
-          url: g.url,
-          tradeInPrice: g.tradeInPrice,
-          sources: ["gamige", "dazoge"],
-        });
-      } else {
-        // Both in stock with conflicting prices -> emit BOTH entries and record conflict.
-        rawMerged.push({
-          store,
-          price: g.price,
-          oldPrice: g.oldPrice,
-          inStock: true,
-          url: g.url,
-          tradeInPrice: g.tradeInPrice,
-          sources: ["gamige"],
-          priceConflict: true,
-        });
-        rawMerged.push({
-          store,
-          price: d.price,
-          oldPrice: d.oldPrice,
-          inStock: true,
-          url: null,
-          tradeInPrice: null,
-          sources: ["dazoge"],
-          priceConflict: true,
-        });
-        priceConflicts.push({
-          store,
-          prices: [
-            { source: "gamige", price: g.price, oldPrice: g.oldPrice },
-            { source: "dazoge", price: d.price, oldPrice: d.oldPrice },
-          ],
-          note: PRICE_CONFLICT_NOTE,
-        });
+    const entries: Array<{ source: DataSource; offer: RawStoreOffer }> = [];
+    for (const group of normalizedGroups) {
+      const offer = group.byStore.get(store);
+      if (offer) {
+        entries.push({ source: group.source, offer });
       }
     }
+    if (entries.length === 0) {
+      continue;
+    }
+
+    if (entries.length === 1) {
+      const single = entries[0]!;
+      rawMerged.push({
+        store,
+        price: single.offer.price,
+        oldPrice: single.offer.oldPrice,
+        inStock: single.offer.inStock,
+        url: single.offer.url,
+        tradeInPrice: single.offer.tradeInPrice,
+        sources: [single.source],
+      });
+      continue;
+    }
+
+    const fallbackUrl = entries.find((e) => e.offer.url)?.offer.url ?? null;
+    const fallbackTradeIn =
+      entries.find((e) => e.offer.tradeInPrice !== null)?.offer.tradeInPrice ?? null;
+    const inStockEntries = entries.filter((e) => e.offer.inStock);
+
+    if (inStockEntries.length === 0) {
+      const primary = entries[0]!;
+      let bestOld = primary.offer.oldPrice;
+      for (let i = 1; i < entries.length; i += 1) {
+        bestOld = pickBestOldPrice(primary.offer.price, bestOld, entries[i]!.offer.oldPrice);
+      }
+      rawMerged.push({
+        store,
+        price: primary.offer.price,
+        oldPrice: bestOld,
+        inStock: false,
+        url: fallbackUrl,
+        tradeInPrice: fallbackTradeIn,
+        sources: entries.map((e) => e.source),
+      });
+      continue;
+    }
+
+    if (inStockEntries.length === 1) {
+      const only = inStockEntries[0]!;
+      rawMerged.push({
+        store,
+        price: only.offer.price,
+        oldPrice: only.offer.oldPrice,
+        inStock: true,
+        url: only.offer.url ?? fallbackUrl,
+        tradeInPrice: only.offer.tradeInPrice ?? fallbackTradeIn,
+        sources: [only.source],
+      });
+      continue;
+    }
+
+    const firstInStock = inStockEntries[0]!;
+    const allPricesMatch = inStockEntries.every(
+      (e) => Math.abs(e.offer.price - firstInStock.offer.price) < 0.005,
+    );
+    if (allPricesMatch) {
+      let bestOld = firstInStock.offer.oldPrice;
+      for (let i = 1; i < inStockEntries.length; i += 1) {
+        bestOld = pickBestOldPrice(
+          firstInStock.offer.price,
+          bestOld,
+          inStockEntries[i]!.offer.oldPrice,
+        );
+      }
+      rawMerged.push({
+        store,
+        price: firstInStock.offer.price,
+        oldPrice: bestOld,
+        inStock: true,
+        url: fallbackUrl,
+        tradeInPrice: fallbackTradeIn,
+        sources: inStockEntries.map((e) => e.source),
+      });
+      continue;
+    }
+
+    for (const entry of inStockEntries) {
+      rawMerged.push({
+        store,
+        price: entry.offer.price,
+        oldPrice: entry.offer.oldPrice,
+        inStock: true,
+        url: entry.offer.url,
+        tradeInPrice: entry.offer.tradeInPrice,
+        sources: [entry.source],
+        priceConflict: true,
+      });
+    }
+    priceConflicts.push({
+      store,
+      prices: inStockEntries.map((entry) => ({
+        source: entry.source,
+        price: entry.offer.price,
+        oldPrice: entry.offer.oldPrice,
+      })),
+      note: PRICE_CONFLICT_NOTE,
+    });
   }
 
   rawMerged.sort(
@@ -492,6 +463,26 @@ export function mergeStorePrices(
     comparePriceSpread,
     bestDiscount,
   };
+}
+
+/**
+ * Merges store offers from gamige.com and dazoge.info using canonical Georgian names.
+ * Wrapper over `mergeMultiSourceStorePrices` retained for backwards compatibility.
+ */
+export function mergeStorePrices(
+  gamigeOffers: RawStoreOffer[],
+  dazogeOffers: RawStoreOffer[],
+  quantity: ParsedQuantity | null = null,
+  unitContext?: UnitPriceContext,
+): MergedStoreOffersResult {
+  return mergeMultiSourceStorePrices(
+    [
+      { source: "gamige", offers: gamigeOffers },
+      { source: "dazoge", offers: dazogeOffers },
+    ],
+    quantity,
+    unitContext,
+  );
 }
 
 const GAMIGE_OVERFETCH_LIMIT = 200;
@@ -843,6 +834,7 @@ function matchesExcludeTerms(name: string, excludeTerms: readonly string[]): boo
 
 function extractNameTokens(name: string): Set<string> {
   const normalized = normalizeSearchText(name)
+    .replace(/\.(?=[ა-ჰa-zA-Z])/g, " ")
     .replace(/["'“”„”()[\]{}/\\,;:!?*×+]/g, " ")
     .replace(/[-–—]+/g, " ");
   const tokens = new Set<string>();
@@ -853,6 +845,50 @@ function extractNameTokens(name: string): Set<string> {
     }
   }
   return tokens;
+}
+
+const DOSAGE_SIGNATURE_RE =
+  /\d+(?:\.\d+)?\s*(?:მგ|mg|მკგ|mcg|µg|μg|სე|iu|%)(?![ა-ჰa-zA-Z])/gi;
+
+function extractDosageSignature(name: string): string[] {
+  const normalized = normalizeSearchText(name);
+  const tokens = new Set<string>();
+  DOSAGE_SIGNATURE_RE.lastIndex = 0;
+  for (const match of normalized.matchAll(DOSAGE_SIGNATURE_RE)) {
+    const compact = match[0]
+      .replace(/\s+/g, "")
+      .replace(/მგ/g, "mg")
+      .replace(/მკგ|µg|μg/g, "mcg")
+      .replace(/სე/g, "iu")
+      .toLowerCase();
+    tokens.add(compact);
+  }
+  return [...tokens].sort();
+}
+
+const DOSAGE_FORM_PATTERNS: ReadonlyArray<readonly [string, RegExp]> = [
+  ["tablet", /(?:^|[^ა-ჰa-zA-Z])(?:ტაბლეტ|tablet)/i],
+  ["capsule", /(?:^|[^ა-ჰa-zA-Z])(?:კაფსულ|capsul)/i],
+  ["syrup", /(?:^|[^ა-ჰa-zA-Z])(?:სიროფ|syrup)/i],
+  ["suspension", /(?:^|[^ა-ჰa-zA-Z])(?:სუსპენზი|suspens)/i],
+  ["gel", /(?:^|[^ა-ჰa-zA-Z])(?:გელი|gel)(?=$|[^ა-ჰa-zA-Z])/i],
+  ["cream", /(?:^|[^ა-ჰa-zA-Z])(?:კრემ|cream)/i],
+  ["ointment", /(?:^|[^ა-ჰa-zA-Z])(?:მალამო|ointment)/i],
+  ["suppository", /(?:^|[^ა-ჰa-zA-Z])(?:სანთელ|სუპოზიტორი|suppositor)/i],
+  ["ampoule", /(?:^|[^ა-ჰa-zA-Z])(?:ამპულ|ampoul)/i],
+  ["drops", /(?:^|[^ა-ჰa-zA-Z])(?:წვეთ|drops)/i],
+  ["spray", /(?:^|[^ა-ჰa-zA-Z])(?:სპრეი|spray)/i],
+  ["sachet", /(?:^|[^ა-ჰa-zA-Z])(?:პაკეტ|საშე|ფხვნილ|sachet)/i],
+];
+
+function extractDosageFormSignature(name: string): string | null {
+  const normalized = normalizeSearchText(name);
+  for (const [canonical, re] of DOSAGE_FORM_PATTERNS) {
+    if (re.test(normalized)) {
+      return canonical;
+    }
+  }
+  return null;
 }
 
 function areNearDuplicateNames(nameA: string, nameB: string): boolean {
@@ -929,10 +965,36 @@ function hasCompatibleSizeForDedup(
 }
 
 function areNearDuplicates(a: FormattedProduct, b: FormattedProduct): boolean {
+  // Impex internal duplicates are already handled strictly by dedupeImpexInternalDuplicates
+  // using full metadata (productForm, brandName, 1-char-preserving token sets).
+  if (
+    a.sources.length === 1 &&
+    a.sources[0] === "impex" &&
+    b.sources.length === 1 &&
+    b.sources[0] === "impex"
+  ) {
+    return false;
+  }
   // Never collapse items with two distinct valid standard barcodes.
   const barA = a.barcode && isStandardBarcode(a.barcode) ? a.barcode : null;
   const barB = b.barcode && isStandardBarcode(b.barcode) ? b.barcode : null;
   if (barA && barB && barA !== barB) {
+    return false;
+  }
+  // Never collapse medicines with distinct active dosage strengths (e.g. 300mg vs 150mg).
+  const doseA = extractDosageSignature(a.name);
+  const doseB = extractDosageSignature(b.name);
+  if (
+    doseA.length > 0 &&
+    doseB.length > 0 &&
+    (doseA.length !== doseB.length || doseA.some((d, i) => d !== doseB[i]))
+  ) {
+    return false;
+  }
+  // Never collapse medicines with distinct dosage forms (e.g. tablet vs capsule).
+  const formA = extractDosageFormSignature(a.name);
+  const formB = extractDosageFormSignature(b.name);
+  if (formA && formB && formA !== formB) {
     return false;
   }
   if (!a.cheapestStore || !b.cheapestStore || a.prices.length === 0 || b.prices.length === 0) {
@@ -1182,12 +1244,349 @@ function inferDazogeStoreType(storeName: string): string | null {
   return def ? def.sector : null;
 }
 
-function interleaveArrays<T>(a: T[], b: T[]): T[] {
+function resolveImpexQuantity(product: ImpexProductDto): {
+  quantity: ParsedQuantity | null;
+  syntheticSize: string | null;
+} {
+  // Always prefer text parsing from name first because Products/Get/{id} can return
+  // quantityInPackage: 1 even for multi-tablet packs (e.g. N50).
+  const fromName = parseProductQuantity({
+    size: null,
+    name: product.name,
+    storeType: "pharmacy",
+  });
+  if (fromName) {
+    return { quantity: fromName, syntheticSize: null };
+  }
+  if (product.quantityInPackage !== null && product.quantityInPackage >= 2) {
+    const unit = unitFromPharmacyForm(product.name, product.productForm);
+    const raw = `N${product.quantityInPackage}`;
+    return {
+      quantity: {
+        unit,
+        standardUnits: product.quantityInPackage,
+        raw,
+      },
+      syntheticSize: raw,
+    };
+  }
+  return { quantity: null, syntheticSize: null };
+}
+
+function rawOfferFromImpexProduct(
+  product: ImpexProductDto,
+  impexBaseUrl: string,
+): RawStoreOffer | null {
+  const activePrice = product.discountedPrice;
+  if (!Number.isFinite(activePrice) || activePrice <= 0) {
+    return null;
+  }
+  const price = normalizePrice(activePrice);
+  if (price <= 0) {
+    return null;
+  }
+  const oldPrice = validOldPrice(price, product.price);
+  return {
+    store: IMPEX_CANONICAL_STORE,
+    price,
+    oldPrice,
+    inStock: product.inStock,
+    url: buildImpexProductUrl(impexBaseUrl, product.productId),
+    tradeInPrice: null,
+  };
+}
+
+function areSameTokenSets(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size === 0 || a.size !== b.size) return false;
+  for (const tok of a) {
+    if (!b.has(tok)) return false;
+  }
+  return true;
+}
+
+function sameDosageSignatures(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+const GENERIC_IMPEX_FORMS = new Set([
+  "შეკვრა",
+  "ცალი",
+  "კოლოფი",
+  "ბლისტერი",
+  "ფლაკონი",
+]);
+
+function extractImpexDedupTokens(name: string): Set<string> {
+  const normalized = normalizeSearchText(name)
+    .replace(/\.(?=[ა-ჰa-zA-Z])/g, " ")
+    .replace(/["'“”„”()[\]{}/\\,;:!?*×+]/g, " ")
+    .replace(/[-–—]+/g, " ");
+  const tokens = new Set<string>();
+  for (const raw of normalized.split(/\s+/)) {
+    const tok = raw.trim();
+    if (tok.length >= 1) {
+      tokens.add(tok);
+    }
+  }
+  return tokens;
+}
+
+function normalizeSpecificImpexForm(form: string | null | undefined): string | null {
+  if (!form) return null;
+  const trimmed = form.trim().toLowerCase();
+  if (!trimmed || GENERIC_IMPEX_FORMS.has(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Collapses duplicate same-store Impex SKUs (e.g. two Co-Irda 300/12.5 N28 entries
+ * at 13.80 vs 14.70, or duplicate Aspirin 500mg N10 at 0.31), keeping the cheaper
+ * in-stock listing without dropping distinct dosage forms, strengths, pack sizes,
+ * manufacturers/brands, or single-character variants (e.g. Vitamin B vs Vitamin C).
+ */
+export function dedupeImpexInternalDuplicates(
+  items: readonly ImpexProductDto[],
+): ImpexProductDto[] {
+  interface Entry {
+    item: ImpexProductDto;
+    tokens: Set<string>;
+    dosage: string[];
+    quantity: ParsedQuantity | null;
+    specificForm: string | null;
+    brandTokens: Set<string> | null;
+  }
+  const kept: Entry[] = [];
+
+  for (const item of items) {
+    const tokens = extractImpexDedupTokens(item.name);
+    const dosage = extractDosageSignature(item.name);
+    const { quantity } = resolveImpexQuantity(item);
+    const specificForm = normalizeSpecificImpexForm(item.productForm);
+    const rawBrandTokens = item.brandName ? extractImpexDedupTokens(item.brandName) : null;
+    const brandTokens = rawBrandTokens && rawBrandTokens.size > 0 ? rawBrandTokens : null;
+
+    const existingIdx = kept.findIndex((entry) => {
+      if (!sameDosageSignatures(entry.dosage, dosage)) return false;
+      if (entry.quantity && quantity) {
+        const maxUnits = Math.max(entry.quantity.standardUnits, quantity.standardUnits);
+        if (
+          entry.quantity.unit !== quantity.unit ||
+          Math.abs(entry.quantity.standardUnits - quantity.standardUnits) > maxUnits * 0.01
+        ) {
+          return false;
+        }
+      } else if (entry.quantity || quantity) {
+        return false;
+      }
+      if (entry.specificForm && specificForm && entry.specificForm !== specificForm) {
+        return false;
+      }
+      if (entry.brandTokens && brandTokens) {
+        if (!areSameTokenSets(entry.brandTokens, brandTokens)) {
+          return false;
+        }
+      } else if (entry.brandTokens) {
+        for (const tok of entry.brandTokens) {
+          if (!tokens.has(tok)) return false;
+        }
+      } else if (brandTokens) {
+        for (const tok of brandTokens) {
+          if (!entry.tokens.has(tok)) return false;
+        }
+      }
+      return areSameTokenSets(entry.tokens, tokens);
+    });
+
+    if (existingIdx === -1) {
+      kept.push({ item, tokens, dosage, quantity, specificForm, brandTokens });
+      continue;
+    }
+
+    const existing = kept[existingIdx]!.item;
+    const incomingWins =
+      item.inStock !== existing.inStock
+        ? item.inStock
+        : item.discountedPrice < existing.discountedPrice ||
+          (item.discountedPrice === existing.discountedPrice &&
+            item.productId < existing.productId);
+    if (incomingWins) {
+      kept[existingIdx] = { item, tokens, dosage, quantity, specificForm, brandTokens };
+    }
+  }
+
+  return kept.map((entry) => entry.item);
+}
+
+const GEORGIAN_TO_LATIN_MAP: Readonly<Record<string, string>> = {
+  ა: "a",
+  ბ: "b",
+  გ: "g",
+  დ: "d",
+  ე: "e",
+  ვ: "v",
+  ზ: "z",
+  თ: "t",
+  ი: "i",
+  კ: "k",
+  ლ: "l",
+  მ: "m",
+  ნ: "n",
+  ო: "o",
+  პ: "p",
+  ჟ: "zh",
+  რ: "r",
+  ს: "s",
+  ტ: "t",
+  უ: "u",
+  ფ: "f",
+  ქ: "k",
+  ღ: "gh",
+  ყ: "k",
+  შ: "sh",
+  ჩ: "ch",
+  ც: "s",
+  ძ: "dz",
+  წ: "ts",
+  ჭ: "ch",
+  ხ: "kh",
+  ჯ: "j",
+  ჰ: "h",
+};
+
+function foldPharmacySkeletonToken(token: string): string {
+  let out = "";
+  for (const ch of token) {
+    out += GEORGIAN_TO_LATIN_MAP[ch] ?? ch;
+  }
+  out = out
+    .replace(/ph/g, "f")
+    .replace(/th/g, "t")
+    .replace(/ks|qs/g, "x")
+    .replace(/y/g, "i")
+    .replace(/c(?=[ei])/g, "s")
+    .replace(/c/g, "k")
+    .replace(/z/g, "s")
+    .replace(/([a-z])\1+/g, "$1");
+  if (out.length >= 5 && /[ie]$/.test(out)) {
+    out = out.slice(0, -1);
+  }
+  return out;
+}
+
+export function toPharmacyLatinSkeleton(text: string): string {
+  const normalized = normalizeSearchText(text)
+    .replace(/["'“”„”()[\]{}/\\,;:!?*×+]/g, " ")
+    .replace(/[-–—]+/g, " ");
+  return normalized
+    .split(/\s+/)
+    .filter((tok) => tok.length > 0)
+    .map(foldPharmacySkeletonToken)
+    .join(" ");
+}
+
+export function scoreImpexProduct(
+  item: Pick<ImpexProductDto, "name" | "generic">,
+  queries: readonly string[],
+): { score: 0 | 1 | 2 | 3; matchedAllTokens: boolean } {
+  if (queries.length === 0) {
+    return { score: 2, matchedAllTokens: true };
+  }
+
+  const nameScore = scoreAgainstQueries(item.name, queries);
+  const nameHaystack = normalizeSearchText(item.name);
+
+  let allNameTokensMatched = nameScore >= 2;
+  if (!allNameTokensMatched && nameScore >= 1) {
+    for (const query of queries) {
+      const tokens = tokenizeQuery(query);
+      if (tokens.length === 0) {
+        allNameTokensMatched = true;
+        break;
+      }
+      const matchedEvery = tokens.every((tok) => {
+        if (matchesAtWordStart(nameHaystack, tok, false)) return true;
+        return georgianStems(tok).some((stem) =>
+          matchesAtWordStart(nameHaystack, stem, false),
+        );
+      });
+      if (matchedEvery) {
+        allNameTokensMatched = true;
+        break;
+      }
+    }
+  }
+
+  if (allNameTokensMatched) {
+    return { score: nameScore, matchedAllTokens: true };
+  }
+
+  // Cross-script (e.g. "aspirin" -> "ასპირინი") and active-ingredient/generic matching
+  // (e.g. "იბუპროფენი" -> Nurofen whose generic is "Ibuprofen (Ibuprofen)").
+  const nameSkeleton = toPharmacyLatinSkeleton(item.name);
+  const cleanedGeneric = item.generic
+    ? item.generic.replace(/\bcomb\.?\s*drug\b/gi, " ").trim()
+    : "";
+  const genericSkeleton = cleanedGeneric ? toPharmacyLatinSkeleton(cleanedGeneric) : "";
+  const matchesGenericToken = (tok: string): boolean =>
+    Boolean(genericSkeleton) &&
+    matchesAtWordStart(genericSkeleton, tok, tok.length < 4);
+
+  let bestScore: 0 | 1 | 2 | 3 = nameScore;
+  let matchedAllViaSkeleton = false;
+
+  for (const query of queries) {
+    const rawTokens = tokenizeQuery(query);
+    if (rawTokens.length === 0) continue;
+    const skelTokens = rawTokens
+      .map((tok) => foldPharmacySkeletonToken(tok))
+      .filter((tok) => tok.length >= 2);
+    if (skelTokens.length === 0) continue;
+
+    if (skelTokens.every((tok) => matchesAtWordStart(nameSkeleton, tok, false))) {
+      const candidate = Math.max(nameScore, 2) as 0 | 1 | 2 | 3;
+      if (candidate > bestScore) bestScore = candidate;
+      matchedAllViaSkeleton = true;
+      continue;
+    }
+
+    if (
+      genericSkeleton &&
+      skelTokens.every(
+        (tok) => matchesAtWordStart(nameSkeleton, tok, false) || matchesGenericToken(tok),
+      ) &&
+      skelTokens.some((tok) => matchesGenericToken(tok))
+    ) {
+      const candidate: 0 | 1 | 2 | 3 =
+        rawTokens.length > 1 && nameScore >= 1 ? 2 : 1;
+      if (candidate > bestScore) bestScore = candidate;
+      matchedAllViaSkeleton = true;
+    }
+  }
+
+  return {
+    score: bestScore,
+    matchedAllTokens: matchedAllViaSkeleton,
+  };
+}
+
+function interleaveMultiArrays<T>(arrays: readonly (readonly T[])[]): T[] {
   const out: T[] = [];
-  const maxLen = Math.max(a.length, b.length);
+  let maxLen = 0;
+  for (const arr of arrays) {
+    if (arr.length > maxLen) maxLen = arr.length;
+  }
   for (let i = 0; i < maxLen; i += 1) {
-    if (i < a.length) out.push(a[i]!);
-    if (i < b.length) out.push(b[i]!);
+    for (const arr of arrays) {
+      if (i < arr.length) {
+        out.push(arr[i]!);
+      }
+    }
   }
   return out;
 }
@@ -1334,8 +1733,10 @@ function computeCheapestByStore(params: {
 export class PriceAggregatorService {
   readonly gamigeBaseUrl: string;
   readonly dazogeBaseUrl: string;
+  readonly impexBaseUrl: string;
   private readonly gamigeClient: GamigeApiClient;
   private readonly dazogeClient: DazogeApiClient | null;
+  private readonly impexClient: ImpexApiClient | null;
 
   constructor(
     gamigeClient: GamigeApiClient,
@@ -1344,6 +1745,7 @@ export class PriceAggregatorService {
   ) {
     this.gamigeClient = gamigeClient;
     this.dazogeClient = dazogeClient;
+    this.impexClient = options.impexClient ?? null;
     this.gamigeBaseUrl = (options.gamigeBaseUrl ?? gamigeClient.baseUrl).replace(
       /\/+$/,
       "",
@@ -1352,6 +1754,11 @@ export class PriceAggregatorService {
       options.dazogeBaseUrl ??
       dazogeClient?.baseUrl ??
       "https://dazoge.info"
+    ).replace(/\/+$/, "");
+    this.impexBaseUrl = (
+      options.impexBaseUrl ??
+      this.impexClient?.baseUrl ??
+      "https://myimpex.ge"
     ).replace(/\/+$/, "");
   }
 
@@ -1483,6 +1890,56 @@ export class PriceAggregatorService {
       urls: { dazoge: dazogeUrl },
       sources: ["dazoge"],
       image: dazogeProduct.image_url?.trim() ? dazogeProduct.image_url.trim() : null,
+      priceTrend: null,
+      cheapestStore: merged.bestPrice,
+      highestPrice: merged.highestPrice,
+      unitPrice: merged.bestPrice
+        ? computeUnitPrice(merged.bestPrice.price, quantity, unitContext)
+        : null,
+      storeSpread: merged.storeSpread,
+      bestDiscount: merged.bestDiscount,
+      prices: merged.priceEntries,
+      ...(pricePerKgSuspected ? { pricePerKgSuspected: true } : {}),
+    };
+  }
+
+  private formatImpexProductAsFormattedProduct(
+    product: ImpexProductDto,
+  ): FormattedProduct | null {
+    const offer = rawOfferFromImpexProduct(product, this.impexBaseUrl);
+    if (!offer) {
+      return null;
+    }
+    const { quantity, syntheticSize } = resolveImpexQuantity(product);
+    const unitContext = { name: product.name, size: syntheticSize };
+    const merged = mergeMultiSourceStorePrices(
+      [{ source: "impex", offers: [offer] }],
+      quantity,
+      unitContext,
+    );
+    if (merged.priceEntries.length === 0) {
+      return null;
+    }
+    const impexUrl = buildImpexProductUrl(this.impexBaseUrl, product.productId);
+    const pricePerKgSuspected = merged.bestPrice
+      ? isSuspectedWholesalePerKgPricing({
+          ...unitContext,
+          price: merged.bestPrice.price,
+          quantity,
+        })
+      : false;
+
+    return {
+      id: makeImpexCompositeId(product.productId),
+      name: product.name,
+      size: syntheticSize,
+      category: product.categoryName,
+      storeType: "pharmacy",
+      barcode: null,
+      url: impexUrl,
+      urls: { impex: impexUrl },
+      sources: ["impex"],
+      image: product.imageUrl,
       priceTrend: null,
       cheapestStore: merged.bestPrice,
       highestPrice: merged.highestPrice,
@@ -1663,6 +2120,24 @@ export class PriceAggregatorService {
       shouldQueryDazoge = false;
     }
 
+    const shouldQueryImpexEager =
+      this.impexClient !== null &&
+      Boolean(trimmedQuery) &&
+      !category &&
+      !allStores &&
+      (resolvedStore !== null
+        ? resolvedStore.sources.includes("impex")
+        : isImpexSectorSupported(storeType));
+
+    const canAdaptiveImpexFallback =
+      this.impexClient !== null &&
+      !shouldQueryImpexEager &&
+      Boolean(trimmedQuery) &&
+      !category &&
+      !allStores &&
+      !storeType &&
+      !resolvedStore;
+
     const upstreamGamigeSort: GamigeSort = sort === "unit_price_asc" ? "price_asc" : sort;
     const shouldOverfetchGamige =
       shouldQueryGamige &&
@@ -1676,6 +2151,22 @@ export class PriceAggregatorService {
       shouldOverfetchGamige &&
       Boolean(trimmedQuery);
 
+    const impexShouldOverfetch = page * limit <= 100;
+    const impexPageSize = impexShouldOverfetch
+      ? Math.min(100, Math.max(limit, 60))
+      : Math.min(100, limit);
+    const impexPageNumber = impexShouldOverfetch ? 1 : page;
+    const impexQueryVariants: string[] = [];
+    const seenImpexVariants = new Set<string>();
+    for (const baseQuery of baseQueries) {
+      const normalized = baseQuery.replace(/(\d),(\d)/g, "$1.$2").trim();
+      const key = normalized.toLowerCase();
+      if (normalized && !seenImpexVariants.has(key)) {
+        seenImpexVariants.add(key);
+        impexQueryVariants.push(normalized);
+      }
+    }
+
     const gamigeFetchLimit = shouldOverfetchGamige
       ? Math.max(limit, GAMIGE_OVERFETCH_LIMIT)
       : limit;
@@ -1685,9 +2176,21 @@ export class PriceAggregatorService {
     const sourceStatus: SourceStatusMap = {
       gamige: shouldQueryGamige ? "ok" : "skipped",
       dazoge: shouldQueryDazoge ? "ok" : "skipped",
+      ...(this.impexClient !== null
+        ? { impex: shouldQueryImpexEager ? "ok" : "skipped" }
+        : {}),
     };
     const warnings: string[] = [];
     const hints: string[] = [];
+
+    if (
+      resolvedStore &&
+      resolvedStore.sources.length === 1 &&
+      resolvedStore.sources[0] === "impex" &&
+      !this.impexClient
+    ) {
+      warnings.push("myimpex.ge is currently disabled.");
+    }
 
     const gamigePrimaryTasks = shouldQueryGamige
       ? (queryVariants.length > 0 ? queryVariants : [undefined]).map((variant) =>
@@ -1736,10 +2239,28 @@ export class PriceAggregatorService {
       }),
     );
 
-    const [gamigeSettledList, dazogeSettledList] = await Promise.all([
-      Promise.allSettled(gamigeTasks),
-      Promise.allSettled(dazogeTasks),
-    ]);
+    const runImpexSearch = () =>
+      Promise.allSettled(
+        this.impexClient
+          ? impexQueryVariants.map((variant) =>
+              this.impexClient!.search({
+                query: variant,
+                pageNumber: impexPageNumber,
+                pageSize: impexPageSize,
+                // Always fetch Impex's recommended order; price_asc buries relevant matches under OR-split noise.
+                sortingOptionId: 3,
+              }),
+            )
+          : [],
+      );
+
+    let impexQueried = shouldQueryImpexEager;
+    const [gamigeSettledList, dazogeSettledList, eagerImpexSettledList] =
+      await Promise.all([
+        Promise.allSettled(gamigeTasks),
+        Promise.allSettled(dazogeTasks),
+        shouldQueryImpexEager ? runImpexSearch() : Promise.resolve([]),
+      ]);
 
     let gamigeItems: GamigeProduct[] = [];
     const seenGamigeIds = new Set<string>();
@@ -1859,10 +2380,108 @@ export class PriceAggregatorService {
       }
     }
 
-    const queriedCount = (shouldQueryGamige ? 1 : 0) + (shouldQueryDazoge ? 1 : 0);
+    if (
+      canAdaptiveImpexFallback &&
+      (gamigeItems.length > 0 || dazogeItems.length > 0)
+    ) {
+      const candidates: Array<{ sector: string; score: number }> = [];
+      for (const item of gamigeItems) {
+        let sector = item.storeType?.trim().toLowerCase() || "";
+        if (!sector) {
+          for (const storeName of Object.keys(item.prices ?? {})) {
+            const def = findStoreDefinition(storeName);
+            if (def?.sector) {
+              sector = def.sector;
+              break;
+            }
+          }
+        }
+        if (sector) {
+          candidates.push({
+            sector,
+            score: trimmedQuery ? scoreAgainstQueries(item.name, baseQueries) : 1,
+          });
+        }
+      }
+      for (const item of dazogeItems) {
+        const def = findStoreDefinition(item.store?.name ?? "");
+        if (def?.sector) {
+          candidates.push({
+            sector: def.sector,
+            score: trimmedQuery ? scoreAgainstQueries(item.name, baseQueries) : 1,
+          });
+        }
+      }
+      const relevant = candidates.filter((c) => c.score >= 1);
+      const sample = relevant.length > 0 ? relevant : candidates;
+      const pharmacyCount = sample.filter((c) => c.sector === "pharmacy").length;
+      if (sample.length > 0 && pharmacyCount / sample.length >= 0.5) {
+        impexQueried = true;
+        sourceStatus.impex = "ok";
+      }
+    }
+
+    const impexSettledList = shouldQueryImpexEager
+      ? eagerImpexSettledList
+      : impexQueried
+        ? await runImpexSearch()
+        : [];
+
+    let impexItems: ImpexProductDto[] = [];
+    const seenImpexIds = new Set<number>();
+    let impexTotal = 0;
+    let impexHasMore = false;
+
+    if (impexQueried) {
+      let impexSucceeded = 0;
+      let impexFirstError: unknown = null;
+      let maxImpexTotal = 0;
+
+      for (const settled of impexSettledList) {
+        if (settled.status === "fulfilled" && settled.value) {
+          impexSucceeded += 1;
+          const respProducts = settled.value.products ?? [];
+          for (const item of respProducts) {
+            if (!item.inStock) continue;
+            if (!seenImpexIds.has(item.productId)) {
+              seenImpexIds.add(item.productId);
+              impexItems.push(item);
+            }
+          }
+          const respTotal = settled.value.totalCount ?? respProducts.length;
+          if (respTotal > maxImpexTotal) {
+            maxImpexTotal = respTotal;
+          }
+          const iPage = settled.value.pageNumber ?? impexPageNumber;
+          const iSize = settled.value.pageSize ?? impexPageSize;
+          const iTotalPages = settled.value.totalPages ?? 0;
+          if (iTotalPages > iPage || iPage * iSize < respTotal) {
+            impexHasMore = true;
+          }
+        } else if (settled.status === "rejected") {
+          impexFirstError = impexFirstError ?? settled.reason;
+        }
+      }
+
+      if (impexSucceeded > 0) {
+        impexTotal = Math.max(maxImpexTotal, impexItems.length);
+      } else {
+        sourceStatus.impex = "error";
+        firstError = firstError ?? impexFirstError;
+        warnings.push(
+          `myimpex.ge search failed: ${extractErrorMessage(impexFirstError)}`,
+        );
+      }
+    }
+
+    const queriedCount =
+      (shouldQueryGamige ? 1 : 0) +
+      (shouldQueryDazoge ? 1 : 0) +
+      (impexQueried ? 1 : 0);
     const failedCount =
       (sourceStatus.gamige === "error" ? 1 : 0) +
-      (sourceStatus.dazoge === "error" ? 1 : 0);
+      (sourceStatus.dazoge === "error" ? 1 : 0) +
+      (sourceStatus.impex === "error" ? 1 : 0);
 
     if (queriedCount > 0 && failedCount === queriedCount) {
       throw firstError ?? new Error("All upstream product search sources failed");
@@ -2167,9 +2786,17 @@ export class PriceAggregatorService {
         : (2 as const),
     }));
 
+    const dedupedImpex = dedupeImpexInternalDuplicates(impexItems);
+    const scoredImpex = dedupedImpex.map((item) => ({
+      item,
+      ...scoreImpexProduct(item, baseQueries),
+    }));
+    const impexHasFullTokenMatch = scoredImpex.some((entry) => entry.matchedAllTokens);
+
     const hasRelevantAnywhere =
       (applyGamigeRelevance && scoredGamige.some((entry) => entry.score >= 1)) ||
-      scoredDazoge.some((entry) => entry.score >= 1);
+      scoredDazoge.some((entry) => entry.score >= 1) ||
+      scoredImpex.some((entry) => entry.score >= 1);
 
     const filteredGamige =
       applyGamigeRelevance && hasRelevantAnywhere
@@ -2180,7 +2807,20 @@ export class PriceAggregatorService {
       ? scoredDazoge.filter((entry) => entry.score >= 1)
       : scoredDazoge;
 
+    const filteredImpex = impexHasFullTokenMatch
+      ? scoredImpex.filter((entry) => entry.matchedAllTokens)
+      : hasRelevantAnywhere
+        ? scoredImpex.filter((entry) => entry.score >= 1)
+        : scoredImpex;
+
+    const impexNoiseFiltered = filteredImpex.length < scoredImpex.length;
+    if (impexNoiseFiltered) {
+      impexTotal = filteredImpex.length;
+      impexHasMore = false;
+    }
+
     filteredDazoge.sort((a, b) => b.score - a.score);
+    filteredImpex.sort((a, b) => b.score - a.score);
 
     // Format gamige products and index those that carry a standard EAN/UPC barcode.
     const activeGamigeItems = filteredGamige.map((entry) => entry.item);
@@ -2389,14 +3029,37 @@ export class PriceAggregatorService {
       }
     }
 
+    const impexFormatted: FormattedProduct[] = [];
+    for (const { item, score } of filteredImpex) {
+      const formatted = this.formatImpexProductAsFormattedProduct(item);
+      if (!formatted) continue;
+      impexFormatted.push(formatted);
+      scoreMap.set(formatted, score);
+      const { quantity } = resolveImpexQuantity(item);
+      quantityMap.set(formatted, quantity);
+      if (formatted.cheapestStore) {
+        const exact = computeExactComparableUnitPrice(
+          formatted.cheapestStore.price,
+          quantity,
+          { name: formatted.name, size: formatted.size },
+        );
+        if (exact !== null) {
+          exactUnitMap.set(formatted, exact);
+        }
+      }
+    }
+
     let combined: FormattedProduct[];
     if (sort === "popular") {
-      // Multi-source matched items first, then interleave remaining gamige and dazoge.
+      // Multi-source matched items first, then interleave remaining gamige, dazoge, and impex.
       const matched = gamigeFormatted.filter((_, idx) => mergedIndices.has(idx));
       const gamigeOnly = gamigeFormatted.filter((_, idx) => !mergedIndices.has(idx));
-      combined = [...matched, ...interleaveArrays(gamigeOnly, dazogeStandalone)];
+      combined = [
+        ...matched,
+        ...interleaveMultiArrays([gamigeOnly, dazogeStandalone, impexFormatted]),
+      ];
     } else {
-      combined = [...gamigeFormatted, ...dazogeStandalone];
+      combined = [...gamigeFormatted, ...dazogeStandalone, ...impexFormatted];
     }
 
     if (allStores) {
@@ -2639,16 +3302,23 @@ export class PriceAggregatorService {
     const activeSources: DataSource[] = [];
     if (sourceStatus.gamige === "ok") activeSources.push("gamige");
     if (sourceStatus.dazoge === "ok") activeSources.push("dazoge");
+    if (sourceStatus.impex === "ok") activeSources.push("impex");
 
-    const shouldSliceByOffset = shouldOverfetchGamige || shouldOverfetchDazoge;
+    const shouldSliceByOffset =
+      shouldOverfetchGamige ||
+      shouldOverfetchDazoge ||
+      (impexQueried && impexShouldOverfetch);
     const offset = shouldSliceByOffset ? (page - 1) * limit : 0;
     const sliced = shouldSliceByOffset
       ? combined.slice(offset, offset + limit)
       : combined.slice(0, limit);
-    const total = Math.max(gamigeTotal + dazogeStandalone.length, combined.length);
+    const total = Math.max(
+      gamigeTotal + dazogeStandalone.length + impexTotal,
+      combined.length,
+    );
     const hasMore = shouldSliceByOffset
-      ? gamigeHasMore || dazogeHasMore || combined.length > offset + limit
-      : gamigeHasMore || dazogeHasMore || combined.length > limit;
+      ? gamigeHasMore || dazogeHasMore || impexHasMore || combined.length > offset + limit
+      : gamigeHasMore || dazogeHasMore || impexHasMore || combined.length > limit;
 
     if (sort === "popular" && hasMore) {
       hints.push(
@@ -2661,8 +3331,12 @@ export class PriceAggregatorService {
       isDazogeSectorSupported(storeType) &&
       (!resolvedStore || Boolean(resolvedStore.dazogeSlug))
     ) {
+      const includesImpexNote =
+        this.impexClient !== null && isImpexSectorSupported(storeType);
       hints.push(
-        "Category filtering is supported on gamige.com only, so dazoge.info-exclusive chains (e.g. ლიბრე, ჯიბე, ზღაპარი, გვირილა) were skipped. Run an additional search without 'category' (or filtered by 'store') if you need coverage of those chains.",
+        includesImpexNote
+          ? "Category filtering is supported on gamige.com only, so dazoge.info-exclusive chains and myimpex.ge ('იმპექსი') were skipped. Run an additional search without 'category' (or filtered by 'store') if you need coverage of those chains."
+          : "Category filtering is supported on gamige.com only, so dazoge.info-exclusive chains (e.g. ლიბრე, ჯიბე, ზღაპარი, გვირილა) were skipped. Run an additional search without 'category' (or filtered by 'store') if you need coverage of those chains.",
       );
     }
 
@@ -2710,8 +3384,66 @@ export class PriceAggregatorService {
     const sourceStatus: SourceStatusMap = {
       gamige: "skipped",
       dazoge: "skipped",
+      ...(this.impexClient !== null ? { impex: "skipped" as const } : {}),
     };
     const warnings: string[] = [];
+
+    if (parsed.source === "impex") {
+      if (!this.impexClient) {
+        throw new Error(
+          `Product '${productId}' is hosted on myimpex.ge, which is currently disabled.`,
+        );
+      }
+      sourceStatus.impex = "ok";
+      const impexProduct = await this.impexClient.getProduct(parsed.rawId);
+      if (!impexProduct) {
+        throw new Error(
+          `Product '${productId}' was not found on myimpex.ge.`,
+        );
+      }
+      const offer = rawOfferFromImpexProduct(impexProduct, this.impexBaseUrl);
+      if (!offer) {
+        throw new Error(
+          `Product '${productId}' on myimpex.ge does not have a valid price.`,
+        );
+      }
+      const { quantity, syntheticSize } = resolveImpexQuantity(impexProduct);
+      const unitContext = { name: impexProduct.name, size: syntheticSize };
+      const merged = mergeMultiSourceStorePrices(
+        [{ source: "impex", offers: [offer] }],
+        quantity,
+        unitContext,
+      );
+      const impexUrl = buildImpexProductUrl(
+        this.impexBaseUrl,
+        impexProduct.productId,
+      );
+
+      return {
+        product: {
+          id: makeImpexCompositeId(impexProduct.productId),
+          name: impexProduct.name,
+          size: syntheticSize,
+          category: impexProduct.categoryName,
+          storeType: "pharmacy",
+          barcode: null,
+          url: impexUrl,
+          urls: { impex: impexUrl },
+          sources: ["impex"],
+          image: impexProduct.imageUrl,
+          priceTrend: null,
+        },
+        currency: "GEL",
+        bestPrice: merged.bestPrice,
+        unitPrice: merged.bestPrice
+          ? computeUnitPrice(merged.bestPrice.price, quantity, unitContext)
+          : null,
+        priceSpread: merged.comparePriceSpread,
+        priceConflicts: merged.priceConflicts,
+        stores: merged.stores,
+        sourceStatus,
+      };
+    }
 
     if (parsed.source === "dazoge") {
       if (!this.dazogeClient) {
@@ -2847,6 +3579,7 @@ export class PriceAggregatorService {
     const sourceStatus: SourceStatusMap = {
       gamige: "ok",
       dazoge: this.dazogeClient ? "ok" : "skipped",
+      ...(this.impexClient !== null ? { impex: "skipped" as const } : {}),
     };
     const warnings: string[] = [];
 
@@ -2939,6 +3672,7 @@ export class PriceAggregatorService {
     const sourceStatus: SourceStatusMap = {
       gamige: "ok",
       dazoge: shouldQueryDazoge ? "ok" : "skipped",
+      ...(this.impexClient !== null ? { impex: "skipped" as const } : {}),
     };
     const warnings: string[] = [];
 

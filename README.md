@@ -1,30 +1,30 @@
 # Gamige
 
-Stateless **Streamable HTTP** [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) aggregator server for Georgian retail prices combining [gamige.com](https://gamige.com) and [dazoge.info](https://dazoge.info) behind a single unified tool interface — product search, cross-store price comparison, barcode lookup, supported store directory, top discounts, nutrition analysis, fuel prices, mobile operator tariffs, and nearest branches.
+Stateless **Streamable HTTP** [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) aggregator server for Georgian retail prices combining [gamige.com](https://gamige.com), [dazoge.info](https://dazoge.info), and [myimpex.ge](https://myimpex.ge) (`იმპექსი` pharmacy) behind a single unified tool interface — product search, cross-store price comparison, barcode lookup, supported store directory, top discounts, nutrition analysis, fuel prices, mobile operator tariffs, and nearest branches.
 
 Ready for both **Vercel Serverless (Hobby)** deployment and local Node.js / Express development.
 
 ## Features
 
-- **10 unified MCP tools** — the agent uses a single interface while server-side aggregation merges `gamige.com` and `dazoge.info` (26 grocery, pharmacy, and alcohol chains with Georgian canonical store names: all 25 `dazoge.info` stores plus `VAKE BY SPAR` on `gamige.com`).
-- **Smart source routing, strict filtering & fault isolation**: skips irrelevant upstreams (`dazoge`-only stores and `alcohol` route to `dazoge.info`; `electronics`, `category` filters, and `VAKE BY SPAR` route to `gamige.com`), applies strict normalized `store` post-filtering (recomputing narrowed `prices`, `cheapestStore`, `unitPrice`, and `bestDiscount`), supplements missing priority chains for broad `grocery` and `alcohol` searches (with budgeted `alt_queries` and `8000v_*` synthetic ID support), uses primary-only empty-response retry for `dazoge.info` soft-throttling, and isolates upstream failures via `Promise.allSettled`.
-- **Barcode merging, `inStock` priority & deduplication**: merges identical EAN/UPC barcodes (including multi-store `dazoge.info` offers sharing a barcode) across sources, deduplicates matching prices, ranks `inStock: true` ahead of `inStock: false` when computing `bestPrice`/`priceSpread`, conservatively collapses barcode-less near-duplicates (`collapseNearDuplicates`) without losing multi-store records, and reports symmetric `priceConflicts` when both sources report `inStock: true` with different active prices.
-- **Standardized unit-price calculation & bulk-sack protection**: parses Georgian/English weights, volumes, multipacks, piece counts (including multi-piece overrides over generic `"1 ცალი"` sizes with ERP carton and grocery `N6`/`N7` diaper guards), and pharmacy tablet packs (`src/domain/unit-price.ts`) to return exact server-computed `unitPrice` fields (per `100გრ`, `1ლ`, `ტაბ`, or `ც`), rejects non-positive (`<= 0`) prices, and flags/demotes suspected wholesale per-kg bulk-sack listings (`pricePerKgSuspected`).
+- **10 unified MCP tools** — the agent uses a single interface while server-side aggregation merges `gamige.com`, `dazoge.info`, and direct 1st-party retailer `myimpex.ge` (`იმპექსი` pharmacy) — 27 grocery, pharmacy, and alcohol chains with Georgian canonical store names (all 25 `dazoge.info` stores plus `VAKE BY SPAR` on `gamige.com` and `იმპექსი` on `myimpex.ge`).
+- **Smart source routing, adaptive pharmacy fallback & fault isolation**: skips irrelevant upstreams (`dazoge`-only stores and `alcohol` route to `dazoge.info`; `impex` / `იმპექსი` routes to `myimpex.ge`; `store_type: "pharmacy"` queries all 3 sources in parallel; untyped queries run a fast adaptive Impex fallback when `>= 50%` of primary hits are pharmacy items without polluting grocery queries like `რძე`; `electronics`, `category` filters, and `VAKE BY SPAR` route to `gamige.com`), applies strict normalized `store` post-filtering, filters Impex OR-split noise while preserving generic/active-ingredient matches, uses primary-only empty-response retry for `dazoge.info`, and isolates upstream failures via `Promise.allSettled`.
+- **Barcode merging, `inStock` priority & deduplication**: merges identical EAN/UPC barcodes (including multi-store `dazoge.info` offers sharing a barcode) across sources, deduplicates matching prices, ranks `inStock: true` ahead of `inStock: false` when computing `bestPrice`/`priceSpread`, conservatively collapses barcode-less near-duplicates (`collapseNearDuplicates`) with drug-dosage mismatch protection (`300მგ` vs `150მგ`) and Impex internal SKU deduplication, and reports symmetric `priceConflicts` when sources report `inStock: true` with different active prices.
+- **Standardized unit-price calculation & bulk-sack protection**: parses Georgian/English weights, volumes, multipacks, piece counts (including multi-piece overrides over generic `"1 ცალი"` sizes with ERP carton and grocery `N6`/`N7` diaper guards), and pharmacy pack notations (`.N28`, `#50`, concentrations like `100მგ/5მლ 120მლ`, ampoules, baby diaper weight ranges, and Impex structured `quantityInPackage` fallback) (`src/domain/unit-price.ts`) to return exact server-computed `unitPrice` fields (per `100გრ`, `1ლ`, `ტაბ`, or `ც`), rejects non-positive (`<= 0`) prices, and flags/demotes suspected wholesale per-kg bulk-sack listings (`pricePerKgSuspected`).
 - **Compact MCP payloads**: `search_products`, `compare_product_prices`, `lookup_barcode` (single unified payload without duplicate `comparison`), and `get_top_discounts` omit `null`/redundant fields and format `unitPrice` as a concise string to maximize result capacity per response.
 - **Explicit coverage disclaimers**: `gamige.com`-only tools include disclaimers in both tool descriptions and response metadata (`coverageNote`).
 - **Stateless Streamable HTTP** (`POST`, `GET`, `DELETE`, `OPTIONS` CORS preflight) with zero in-memory session storage — safe for serverless environments.
 - **Multi-user token authentication (fail-closed)** supporting static env vars (`MCP_AUTH_TOKENS`) and dynamic **Upstash Redis** tokens (add/rotate/remove users **without redeploying**), accepting `Authorization: Bearer <token>` and `?token=<token>` via `crypto.timingSafeEqual`. If Redis is configured and fails on a cold start with no env fallback tokens, the server fails closed with `HTTP 503` (`AuthBackendUnavailableError`) and sends a critical alert.
 - **Safe logging**: logs only the authenticated user's name (`user=<name>`) and never logs tokens or raw URLs.
-- **Two-tier L1 + Upstash Redis L2 cache**: fast in-memory LRU + TTL `Map` backed by optional Upstash Redis REST L2 (`src/cache/redis-cache.ts`) with `{ __v: 1, value, expiresAt }` envelopes, exact remaining-TTL L1 hydration, cold-start stale-if-error fallback (1-hour retention past TTL), non-blocking L2 writes, and bounded `flush()` on serverless request completion.
+- **Two-tier L1 + Upstash Redis L2 cache**: fast in-memory LRU + TTL `Map` backed by optional Upstash Redis REST L2 (`src/cache/redis-cache.ts`) with `{ __v: 1, value, expiresAt }` envelopes, slim DTO projection for Impex (stripping ~46–69 KB XHTML descriptions), empty-search L2 write suppression for `dazoge`/`impex`, exact remaining-TTL L1 hydration, cold-start stale-if-error fallback (1-hour retention past TTL), non-blocking L2 writes, and bounded `flush()` on serverless request completion.
 
 ## Available MCP Tools
 
 | Tool | Sources | Description |
 | --- | --- | --- |
-| `search_products` | `gamige.com` + `dazoge.info` | Search products with sorting (`popular`, `price_asc`, `unit_price_asc`, `price_desc`, `discount`, `promo`), strict `store` filtering, `exclude` (with Georgian stemming), `alt_queries`, `cheapestByStore` (4-tier relevance bucketing), barcode/near-duplicate merging, compact payloads (`limit` default `60`, max `100`), and noise filtering. |
-| `compare_product_prices` | `gamige.com` + `dazoge.info` | Compact price comparison with `inStock`-prioritized `bestPrice`/`priceSpread`, discounts, direct store links, and `priceConflicts` by any product ID (including `dazoge:<id>`, `8000v_*` synthetic IDs, 8-digit gamige IDs, or bare EAN/UPC barcodes). |
-| `lookup_barcode` | `gamige.com` + `dazoge.info` | Look up a product by EAN/UPC barcode across both sources returning a single unified compact payload (stores, `bestPrice`, `bestDiscount`, `priceConflicts`, and optional nutrition via `gamige.com`). |
-| `list_stores` | Registry | List all 26 supported grocery, pharmacy, and alcohol chains (25 `dazoge.info` chains + `VAKE BY SPAR` on `gamige.com`) with Georgian/English names, slugs, sectors, and source coverage. |
+| `search_products` | `gamige.com` + `dazoge.info` + `myimpex.ge` | Search products with sorting (`popular`, `price_asc`, `unit_price_asc`, `price_desc`, `discount`, `promo`), strict `store` filtering, smart/adaptive pharmacy routing to Impex, `exclude` (with Georgian stemming), `alt_queries`, `cheapestByStore`, barcode/near-duplicate merging, generic INN matching, and noise filtering. |
+| `compare_product_prices` | `gamige.com` + `dazoge.info` + `myimpex.ge` | Compact price comparison with `inStock`-prioritized `bestPrice`/`priceSpread`, discounts, direct store links, and `priceConflicts` by any product ID (including `dazoge:<id>`, `impex:<id>`, `8000v_*` synthetic IDs, 8-digit gamige IDs, or bare EAN/UPC barcodes). |
+| `lookup_barcode` | `gamige.com` + `dazoge.info` | Look up a product by EAN/UPC barcode across both barcode-enabled sources (`myimpex.ge` is marked `"skipped"` since it does not expose EAN-13 barcodes), returning a unified compact payload with optional nutrition via `gamige.com`. |
+| `list_stores` | Registry | List all 27 supported grocery, pharmacy, and alcohol chains (25 `dazoge.info` chains + `VAKE BY SPAR` on `gamige.com` + `იმპექსი` on `myimpex.ge`) with Georgian/English names, slugs, sectors, and source coverage. |
 | `get_top_discounts` | `gamige.com` only | Fetch top discounted products in compact format including `bestDiscount` and `storeSpread` (includes `coverageNote` disclaimer). |
 | `get_categories` | `gamige.com` only | List valid category keys for a given `store_type` (includes `coverageNote` disclaimer). |
 | `get_product_nutrition` | `gamige.com` only | Fetch normalized nutrition facts, ingredients, and health scores (includes `coverageNote` disclaimer). |
@@ -43,22 +43,25 @@ gamige-mcp/
 │   └── robots.txt                 # Disallow indexing + explicit Vercel static output dir
 ├── scripts/
 │   ├── manage-users.mjs           # Upstash Redis CLI for user:add / user:remove / user:list
-│   └── smoke-test.mjs             # Live MCP smoke test (10 tools)
+│   └── smoke-test.mjs             # Live MCP smoke test (10 tools + 3 sources)
 ├── src/
 │   ├── cache/                     # Two-tier L1 LRU+TTL cache & Upstash Redis L2 (stale fallback + flush)
 │   ├── client/
-│   │   ├── errors.ts              # Shared Upstream*Error + Gamige*/Dazoge* errors
+│   │   ├── errors.ts              # Shared Upstream*Error + Gamige*/Dazoge*/Impex* errors
+│   │   ├── product-id.ts          # Shared composite product ID builders & parser
 │   │   ├── gamige-client.ts       # Typed gamige.com HTTP client
 │   │   ├── dazoge-client.ts       # Typed dazoge.info HTTP client (primary-only empty retry)
 │   │   ├── dazoge-slugs.ts        # Known dazoge store slug set
-│   │   ├── dazoge-types.ts        # dazoge.info types & composite ID helpers
+│   │   ├── dazoge-types.ts        # dazoge.info types & re-exported ID helpers
+│   │   ├── impex-client.ts        # Typed myimpex.ge HTTP client (slim DTOs + Redis circuit breaker)
+│   │   ├── impex-types.ts         # myimpex.ge types, slim DTOs & defensive projectors
 │   │   └── types.ts               # gamige.com types
 │   ├── domain/
-│   │   ├── aggregator.ts          # PriceAggregatorService (routing, merge, dedup, supplements, noise filter)
+│   │   ├── aggregator.ts          # PriceAggregatorService (N-source merge, routing, generic scoring, dedup)
 │   │   ├── formatters.ts          # Canonical Georgian & compact MCP tool formatters
-│   │   ├── store-registry.ts      # 26-store canonical registry & alias resolver (25 dazoge + VAKE BY SPAR)
+│   │   ├── store-registry.ts      # 27-store canonical registry & alias resolver (25 dazoge + VAKE BY SPAR + იმპექსი)
 │   │   ├── types.ts               # Unified domain output models
-│   │   └── unit-price.ts          # Standardized unit-price parser & bulk-sack guard
+│   │   └── unit-price.ts          # Standardized unit-price parser (grocery + pharmacy) & bulk-sack guard
 │   ├── http/
 │   │   ├── app.ts                 # Local Express app (/mcp + /health)
 │   │   ├── auth.ts                # Multi-user timing-safe token auth (Bearer + ?token=)
@@ -73,7 +76,7 @@ gamige-mcp/
 │   │   └── schemas.ts             # Zod runtime schemas for upstream drift detection
 │   ├── config.ts                  # Environment configuration loader
 │   └── index.ts                   # Local Node.js server entrypoint
-├── tests/                         # Vitest unit & integration tests (15 files, 157 tests)
+├── tests/                         # Vitest unit & integration tests
 ├── .env.example                   # Environment variable template (no secrets)
 ├── tsconfig.json                  # TypeScript build config (src -> dist)
 ├── tsconfig.vercel.json           # TypeScript strict typecheck including api/mcp.ts
@@ -204,13 +207,13 @@ curl -i -X POST "https://<your-project>.vercel.app/mcp" \
 
 ## Resilience & Monitoring
 
-- **Vercel timeout alignment**: `vercel.json` sets `maxDuration: 30` on `api/mcp.ts` while upstream requests default to an `8000ms` timeout (`GAMIGE_REQUEST_TIMEOUT_MS`), preventing Vercel `504` kills during slow upstream responses or fuel warm-up retries.
-- **Non-JSON / WAF detection**: both `GamigeApiClient` and `DazogeApiClient` validate `content-type` and JSON parsing on every upstream response and surface typed `UpstreamUnexpectedResponseError` subclasses if an upstream returns an HTML WAF/challenge or maintenance page.
-- **Stale-if-error L1 + L2 cache fallback**: if `gamige.com` or `dazoge.info` transiently returns `5xx`, `429`, `403`, a timeout, or a non-JSON challenge page, the server serves the last known good cached response (retained up to 1 hour past TTL in both L1 memory and Upstash Redis L2) — including on Vercel cold starts when Redis is configured. L2 writes are non-blocking and flushed concurrently with alerts via `Promise.allSettled` after each response.
+- **Vercel timeout alignment**: `vercel.json` sets `maxDuration: 30` on `api/mcp.ts` while upstream requests default to an `8000ms` timeout (`GAMIGE_REQUEST_TIMEOUT_MS`) and `6000ms` for Impex (`IMPEX_REQUEST_TIMEOUT_MS`), preventing Vercel `504` kills during slow upstream responses or fuel warm-up retries.
+- **Non-JSON / WAF detection**: `GamigeApiClient`, `DazogeApiClient`, and `ImpexApiClient` validate `content-type` and JSON parsing on every upstream response and surface typed `UpstreamUnexpectedResponseError` subclasses if an upstream returns an HTML WAF/challenge or maintenance page.
+- **Stale-if-error L1 + L2 cache fallback & Impex circuit breaker**: if `gamige.com`, `dazoge.info`, or `myimpex.ge` transiently returns `5xx`, `429`, `403`, a timeout, or a non-JSON challenge page, the server serves the last known good cached response (retained up to 1 hour past TTL in both L1 memory and Upstash Redis L2) — including on Vercel cold starts when Redis is configured. `ImpexApiClient` also maintains a circuit breaker (opens for 5 minutes after 3 consecutive transient failures, backed by Upstash Redis when configured with in-memory L1 mirror) so an unstable test-mode upstream fails fast without slowing pharmacy searches. L2 writes are non-blocking and flushed concurrently with alerts via `Promise.allSettled` after each response.
 - **Primary-only `dazoge.info` soft-throttle retry**: primary `page === 1` searches automatically retry once after a short delay when `dazoge.info` returns HTTP 200 with `items: []`, falling back to non-empty stale cache if available, without amplifying traffic on missing-store supplement probes.
 - **Structured Vercel error logs**: all tool errors log `[mcp-tool-error] context=... type=... status=... message=...` to `stderr` (never logging tokens or query strings) for easy filtering in Vercel Logs.
-- **Real-time runtime alerting (Level B)**: when `RESEND_API_KEY` and `ALERT_EMAIL_TO` are configured, `GamigeApiClient`, `DazogeApiClient`, `token-store`, and the MCP HTTP handler send HTML + text alerts via the Resend REST API on upstream schema drift (Zod `.passthrough()` checks + `dazoge` integer-tetri drift detection), non-JSON/WAF responses, transient `5xx`/`403`/`429`/timeout errors, Redis auth refresh failures (critical on fail-closed cold start), and unhandled HTTP 500s. Alerts are deduplicated per `dedupeKey` using Upstash Redis `SET ... EX ... NX` (with local in-memory fallback) so outages don't spam your inbox, and flushed cleanly via `alertService.flush()`.
-- **Automated 6-hour live smoke test (Level A)**: [.github/workflows/smoke-test.yml](.github/workflows/smoke-test.yml) runs `scripts/smoke-test.mjs` every 6 hours (`0 */6 * * *`, and on manual `workflow_dispatch`) using GitHub Actions secrets (`MCP_SMOKE_TOKEN`, `RESEND_API_KEY`, `ALERT_EMAIL_TO`) to verify auth (`401`), `serverInfo` name & icon, all 10 tools, `list_stores`, healthy `sourceStatus` on both `gamige.com` and `dazoge.info`, `dazoge`-only routing, price sanity ranges, `compare_product_prices` (both ID types), `lookup_barcode`, `get_categories`, `get_fuel_prices`, and `get_mobile_tariffs` — emailing a detailed failure report via Resend if any check fails. You can also run it manually:
+- **Real-time runtime alerting (Level B)**: when `RESEND_API_KEY` and `ALERT_EMAIL_TO` are configured, `GamigeApiClient`, `DazogeApiClient`, `ImpexApiClient`, `token-store`, and the MCP HTTP handler send HTML + text alerts via the Resend REST API on upstream schema drift (Zod `.passthrough()` checks + `dazoge` integer-tetri drift detection), non-JSON/WAF responses, Impex circuit breaker openings, transient `5xx`/`403`/`429`/timeout errors, Redis auth refresh failures (critical on fail-closed cold start), and unhandled HTTP 500s. Alerts are deduplicated per `dedupeKey` using Upstash Redis `SET ... EX ... NX` (with local in-memory fallback) so outages don't spam your inbox, and flushed cleanly via `alertService.flush()`.
+- **Automated 6-hour live smoke test (Level A)**: [.github/workflows/smoke-test.yml](.github/workflows/smoke-test.yml) runs `scripts/smoke-test.mjs` every 6 hours (`0 */6 * * *`, and on manual `workflow_dispatch`) using GitHub Actions secrets (`MCP_SMOKE_TOKEN`, `RESEND_API_KEY`, `ALERT_EMAIL_TO`) to verify auth (`401`), `serverInfo` name & icon, all 10 tools, `list_stores` (27 stores including `იმპექსი`), healthy `sourceStatus` across `gamige.com`, `dazoge.info`, and `myimpex.ge`, `impex` skipping on grocery `რძე`, `dazoge`-only and `impex`-only routing, price sanity ranges, `compare_product_prices` (all 3 ID types), `lookup_barcode`, `get_categories`, `get_fuel_prices`, and `get_mobile_tariffs` — emailing a detailed failure report via Resend if any check fails. You can also run it manually:
   ```bash
   MCP_TOKEN=<your-token> npm run smoke
   ```
@@ -232,6 +235,10 @@ curl -i -X POST "https://<your-project>.vercel.app/mcp" \
 | `GAMIGE_BASE_URL` | `https://gamige.com` | Upstream gamige.com base URL. |
 | `DAZOGE_BASE_URL` | `https://dazoge.info` | Upstream dazoge.info base URL. |
 | `DAZOGE_ENABLED` | `true` | Set to `false` or `0` to disable `dazoge.info` aggregation. |
+| `IMPEX_BASE_URL` | `https://myimpex.ge` | Upstream myimpex.ge storefront base URL (used for direct product URLs). |
+| `IMPEX_API_BASE_URL` | `https://ecom-back.myimpex.ge/Api` | Upstream Impex backend JSON API base URL. |
+| `IMPEX_ENABLED` | `true` | Set to `false` or `0` to disable `myimpex.ge` aggregation. |
+| `IMPEX_REQUEST_TIMEOUT_MS` | `6000` | Upstream Impex HTTP request timeout in milliseconds. |
 | `HOST` | `127.0.0.1` | Bind host for local Express server (`src/index.ts`). |
 | `PORT` | `3000` | Bind port for local Express server (`src/index.ts`). |
 | `GAMIGE_USER_AGENT` | `Gamige/0.1.0 (+https://gamige.com)` | User-Agent header for upstream requests. |

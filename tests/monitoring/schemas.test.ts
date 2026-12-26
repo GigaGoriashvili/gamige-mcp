@@ -8,6 +8,8 @@ import {
   GamigeMobileOperatorsResponseSchema,
   GamigeSearchResponseSchema,
   hasSuspiciousDazogeFloatPrices,
+  ImpexProductDetailSchema,
+  ImpexSearchResponseSchema,
   validateUpstreamSchema,
 } from "../../src/monitoring/schemas.js";
 
@@ -103,5 +105,51 @@ describe("upstream schemas", () => {
     expect(hasSuspiciousDazogeFloatPrices([])).toBe(false);
     expect(hasSuspiciousDazogeFloatPrices([199, 5.39])).toBe(true);
     expect(hasSuspiciousDazogeFloatPrices([1.99])).toBe(true);
+  });
+
+  it("validates Impex search and product detail schemas and detects drift", () => {
+    expect(
+      validateUpstreamSchema(ImpexSearchResponseSchema, {
+        products: [
+          {
+            productId: 444966,
+            name: "Co-Irda 300mg N28",
+            price: 15.0,
+            discountedPrice: 14.7,
+            discountPercent: 2,
+            inStock: true,
+            quantityInPackage: 28,
+            productForm: "ტაბლეტი",
+            productImages: [{ imageUrl: "https://static.myimpex.ge/a.jpg" }],
+            productAttributes: [
+              { attributeId: 5, value: "Irbesartan", attribute: { name: "ჯენერიკი" } },
+            ],
+            extraUnknownField: "ok",
+          },
+        ],
+        totalCount: 1,
+        pageNumber: 1,
+        pageSize: 60,
+        totalPages: 1,
+      }),
+    ).toEqual({ ok: true });
+
+    expect(
+      validateUpstreamSchema(ImpexProductDetailSchema, {
+        productId: 444966,
+        name: "Co-Irda",
+        price: 15,
+        brandName: null,
+        discountedPrice: null,
+      }),
+    ).toEqual({ ok: true });
+
+    const drift = validateUpstreamSchema(ImpexSearchResponseSchema, {
+      items: [], // renamed from products
+    });
+    expect(drift.ok).toBe(false);
+    if (!drift.ok) {
+      expect(drift.issues[0]).toContain("products");
+    }
   });
 });

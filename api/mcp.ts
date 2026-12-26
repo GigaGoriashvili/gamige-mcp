@@ -3,6 +3,7 @@ import { InMemoryCacheStore } from "../src/cache/memory-cache.js";
 import { TieredRedisCacheStore } from "../src/cache/redis-cache.js";
 import { DazogeApiClient } from "../src/client/dazoge-client.js";
 import { GamigeApiClient } from "../src/client/gamige-client.js";
+import { ImpexApiClient } from "../src/client/impex-client.js";
 import { loadConfig } from "../src/config.js";
 import {
   resolveAuthTokenEntries,
@@ -53,6 +54,18 @@ const dazogeClient = config.dazogeEnabled
     })
   : null;
 
+const impexClient = config.impexEnabled
+  ? new ImpexApiClient({
+      baseUrl: config.impexBaseUrl,
+      apiBaseUrl: config.impexApiBaseUrl,
+      userAgent: config.userAgent,
+      timeoutMs: config.impexRequestTimeoutMs,
+      cache,
+      alertService,
+      redis: redisConfig,
+    })
+  : null;
+
 let cachedAuthKey: string | undefined;
 let cachedAuthEntries: AuthTokenEntry[] = [];
 
@@ -85,9 +98,11 @@ const getAuthTokens = createDynamicAuthTokenProvider({
 const mcpHandler = createStatelessMcpHandler({
   client,
   dazogeClient,
+  impexClient,
   cache,
   baseUrl: config.gamigeBaseUrl,
   dazogeBaseUrl: config.dazogeBaseUrl,
+  impexBaseUrl: config.impexBaseUrl,
   serverName: "Gamige",
   alertService,
   getAuthTokens,

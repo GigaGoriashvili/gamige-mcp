@@ -255,6 +255,7 @@ async function main() {
 
   let capturedGamigeId = null;
   let capturedDazogeId = null;
+  let capturedImpexId = null;
   let capturedBarcode = null;
   let rpcId = 1;
   const nextId = () => rpcId++;
@@ -310,8 +311,8 @@ async function main() {
     return `${names.length} tools`;
   });
 
-  // 4. list_stores (26 stores, Georgian canonical names)
-  await runCheck("list_stores (26 stores)", async () => {
+  // 4. list_stores (27 stores, Georgian canonical names including იმპექსი)
+  await runCheck("list_stores (27 stores)", async () => {
     const res = await postRpc({
       jsonrpc: "2.0",
       id: nextId(),
@@ -319,18 +320,22 @@ async function main() {
       params: { name: "list_stores", arguments: {} },
     });
     const data = parseToolPayload(res, "list_stores");
-    if (data.count !== 26 || !Array.isArray(data.stores) || data.stores.length !== 26) {
-      throw new Error(`Expected 26 stores, got ${data.count}`);
+    if (data.count !== 27 || !Array.isArray(data.stores) || data.stores.length !== 27) {
+      throw new Error(`Expected 27 stores, got ${data.count}`);
     }
     const hasGeorgian = data.stores.some((s) => s.canonicalName === "ორი ნაბიჯი");
     if (!hasGeorgian) {
       throw new Error("Expected canonical Georgian store name 'ორი ნაბიჯი'");
     }
+    const hasImpex = data.stores.some((s) => s.canonicalName === "იმპექსი");
+    if (!hasImpex) {
+      throw new Error("Expected canonical Georgian store name 'იმპექსი'");
+    }
     return `${data.count} stores`;
   });
 
-  // 5. search_products (both gamige.com and dazoge.info healthy, price sanity)
-  await runCheck("search_products (q='რძე', both sources ok)", async () => {
+  // 5. search_products (both gamige.com and dazoge.info healthy, impex skipped on milk)
+  await runCheck("search_products (q='რძე', gamige & dazoge ok, impex skipped)", async () => {
     const res = await postRpc({
       jsonrpc: "2.0",
       id: nextId(),
@@ -344,6 +349,9 @@ async function main() {
     if (data.sourceStatus?.dazoge !== "ok") {
       throw new Error(`dazoge sourceStatus expected 'ok', got '${data.sourceStatus?.dazoge}'`);
     }
+    if (data.sourceStatus?.impex !== "skipped") {
+      throw new Error(`impex sourceStatus expected 'skipped', got '${data.sourceStatus?.impex}'`);
+    }
     assertNoWarnings(data, "search_products('რძე')");
     if (!Array.isArray(data.results) || data.results.length === 0) {
       throw new Error("Expected non-empty results array");
@@ -352,7 +360,12 @@ async function main() {
     assertPriceInRange(first?.cheapestStore?.price, 0.5, 100, "search_products('რძე')[0]");
 
     for (const item of data.results) {
-      if (!capturedGamigeId && typeof item.id === "string" && !item.id.startsWith("dazoge:")) {
+      if (
+        !capturedGamigeId &&
+        typeof item.id === "string" &&
+        !item.id.startsWith("dazoge:") &&
+        !item.id.startsWith("impex:")
+      ) {
         capturedGamigeId = item.id;
       }
       if (!capturedDazogeId && typeof item.id === "string" && item.id.startsWith("dazoge:")) {
@@ -363,6 +376,45 @@ async function main() {
       }
     }
     return `${data.results.length} results, cheapest=${first.cheapestStore.store} ${first.cheapestStore.price} GEL`;
+  });
+
+  // 5b. search_products pharmacy (all 3 sources healthy, cheapestByStore includes იმპექსი)
+  await runCheck("search_products (pharmacy q='იბუპროფენი', all 3 sources ok)", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: {
+        name: "search_products",
+        arguments: {
+          q: "იბუპროფენი",
+          store_type: "pharmacy",
+          sort: "unit_price_asc",
+          limit: 10,
+        },
+      },
+    });
+    const data = parseToolPayload(res, "search_products");
+    if (data.sourceStatus?.gamige !== "ok") {
+      throw new Error(`gamige sourceStatus expected 'ok', got '${data.sourceStatus?.gamige}'`);
+    }
+    if (data.sourceStatus?.dazoge !== "ok") {
+      throw new Error(`dazoge sourceStatus expected 'ok', got '${data.sourceStatus?.dazoge}'`);
+    }
+    if (data.sourceStatus?.impex !== "ok") {
+      throw new Error(`impex sourceStatus expected 'ok', got '${data.sourceStatus?.impex}'`);
+    }
+    assertNoWarnings(data, "search_products('იბუპროფენი', pharmacy)");
+    const cheapestByStore = Array.isArray(data.cheapestByStore) ? data.cheapestByStore : [];
+    const impexEntry = cheapestByStore.find((c) => c.store === "იმპექსი");
+    if (!impexEntry) {
+      throw new Error("Expected cheapestByStore to include 'იმპექსი'");
+    }
+    assertPriceInRange(impexEntry.price, 0.5, 200, "impex ibuprofen");
+    if (typeof impexEntry.id === "string" && impexEntry.id.startsWith("impex:")) {
+      capturedImpexId = impexEntry.id;
+    }
+    return `${data.results.length} results, იმპექსი cheapest=${impexEntry.price} GEL (${impexEntry.id})`;
   });
 
   // 6. dazoge-only routing & store filter
@@ -396,6 +448,44 @@ async function main() {
     assertPriceInRange(first?.cheapestStore?.price, 1, 300, "dazoge shampoo[0]");
     if (!capturedDazogeId && typeof first.id === "string" && first.id.startsWith("dazoge:")) {
       capturedDazogeId = first.id;
+    }
+    return `${data.results.length} results, first=${first.cheapestStore.price} GEL`;
+  });
+
+  // 6b. impex-only routing & store filter
+  await runCheck("search_products (impex-only 'იმპექსი')", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: {
+        name: "search_products",
+        arguments: { q: "ნუროფენი", store: "იმპექსი", limit: 5 },
+      },
+    });
+    const data = parseToolPayload(res, "search_products");
+    if (data.sourceStatus?.gamige !== "skipped") {
+      throw new Error(`Expected gamige skipped, got '${data.sourceStatus?.gamige}'`);
+    }
+    if (data.sourceStatus?.dazoge !== "skipped") {
+      throw new Error(`Expected dazoge skipped, got '${data.sourceStatus?.dazoge}'`);
+    }
+    if (data.sourceStatus?.impex !== "ok") {
+      throw new Error(`Expected impex ok, got '${data.sourceStatus?.impex}'`);
+    }
+    assertNoWarnings(data, "search_products('ნუროფენი', 'იმპექსი')");
+    if (!Array.isArray(data.results) || data.results.length === 0) {
+      throw new Error("Expected non-empty impex-only results");
+    }
+    const first = data.results[0];
+    if (first?.cheapestStore?.store !== "იმპექსი") {
+      throw new Error(
+        `Expected store 'იმპექსი', got '${first?.cheapestStore?.store}'`,
+      );
+    }
+    assertPriceInRange(first?.cheapestStore?.price, 1, 200, "impex nurofen[0]");
+    if (!capturedImpexId && typeof first.id === "string" && first.id.startsWith("impex:")) {
+      capturedImpexId = first.id;
     }
     return `${data.results.length} results, first=${first.cheapestStore.price} GEL`;
   });
@@ -438,6 +528,36 @@ async function main() {
     }
     assertPriceInRange(data.stores[0]?.price, 0.5, 300, "compare dazoge store[0]");
     return `id=${capturedDazogeId}, ${data.stores.length} stores`;
+  });
+
+  // 7c. compare_product_prices (impex ID)
+  await runCheck("compare_product_prices (impex ID)", async () => {
+    if (!capturedImpexId) {
+      throw new Error("No impex ID captured from search_products");
+    }
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "compare_product_prices", arguments: { product_id: capturedImpexId } },
+    });
+    const data = parseToolPayload(res, "compare_product_prices");
+    assertNoWarnings(data, `compare_product_prices(${capturedImpexId})`);
+    if (data.sourceStatus?.impex !== "ok") {
+      throw new Error(`Expected impex sourceStatus 'ok', got '${data.sourceStatus?.impex}'`);
+    }
+    const firstStore = data.stores?.[0];
+    if (firstStore?.store !== "იმპექსი") {
+      throw new Error(`Expected store 'იმპექსი', got '${firstStore?.store}'`);
+    }
+    if (
+      typeof firstStore?.url !== "string" ||
+      !firstStore.url.startsWith("https://myimpex.ge/product/")
+    ) {
+      throw new Error(`Expected myimpex.ge direct URL, got '${firstStore?.url}'`);
+    }
+    assertPriceInRange(firstStore?.price, 0.5, 300, "compare impex store[0]");
+    return `id=${capturedImpexId}, ${firstStore.price} GEL`;
   });
 
   // 8. lookup_barcode

@@ -2,6 +2,7 @@ import { InMemoryCacheStore } from "./cache/memory-cache.js";
 import { TieredRedisCacheStore } from "./cache/redis-cache.js";
 import { DazogeApiClient } from "./client/dazoge-client.js";
 import { GamigeApiClient } from "./client/gamige-client.js";
+import { ImpexApiClient } from "./client/impex-client.js";
 import { loadConfig } from "./config.js";
 import { createHttpApp } from "./http/app.js";
 import { resolveAuthTokenEntries } from "./http/auth.js";
@@ -48,6 +49,18 @@ function main(): void {
       })
     : null;
 
+  const impexClient = config.impexEnabled
+    ? new ImpexApiClient({
+        baseUrl: config.impexBaseUrl,
+        apiBaseUrl: config.impexApiBaseUrl,
+        userAgent: config.userAgent,
+        timeoutMs: config.impexRequestTimeoutMs,
+        cache,
+        alertService,
+        redis: redisConfig,
+      })
+    : null;
+
   const envAuthEntries = resolveAuthTokenEntries({
     authTokensRaw: config.authTokensRaw,
     authToken: config.authToken,
@@ -62,11 +75,13 @@ function main(): void {
   const app = createHttpApp({
     client,
     dazogeClient,
+    impexClient,
     cache,
     getAuthTokens,
     alertService,
     baseUrl: config.gamigeBaseUrl,
     dazogeBaseUrl: config.dazogeBaseUrl,
+    impexBaseUrl: config.impexBaseUrl,
   });
 
   const server = app.listen(config.port, config.host, () => {
@@ -76,9 +91,10 @@ function main(): void {
         ? "enabled"
         : "disabled";
     const dazogeStatus = dazogeClient ? "enabled" : "disabled";
+    const impexStatus = impexClient ? "enabled" : "disabled";
     const alertStatus = alertService.isEnabled ? "enabled" : "disabled";
     console.info(
-      `Gamige listening on http://${config.host}:${config.port}/mcp (Token auth: ${authStatus}, dazoge.info: ${dazogeStatus}, Alerts: ${alertStatus})`,
+      `Gamige listening on http://${config.host}:${config.port}/mcp (Token auth: ${authStatus}, dazoge.info: ${dazogeStatus}, myimpex.ge: ${impexStatus}, Alerts: ${alertStatus})`,
     );
   });
 

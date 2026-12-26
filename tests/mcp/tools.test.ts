@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NoopCacheStore } from "../../src/cache/cache-store.js";
 import { DazogeApiClient } from "../../src/client/dazoge-client.js";
 import { GamigeApiClient } from "../../src/client/gamige-client.js";
+import { ImpexApiClient } from "../../src/client/impex-client.js";
 import { createGamigeMcpServer } from "../../src/mcp/server.js";
 
 function jsonResp(body: unknown, status = 200): Response {
@@ -32,7 +33,11 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     }
   });
 
-  async function setup(fetchImpl: typeof fetch, dazogeFetch?: typeof fetch) {
+  async function setup(
+    fetchImpl: typeof fetch,
+    dazogeFetch?: typeof fetch,
+    impexFetch?: typeof fetch,
+  ) {
     const apiClient = new GamigeApiClient({
       cache: new NoopCacheStore(),
       fetchFn: fetchImpl,
@@ -47,7 +52,16 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
           sleepFn: async () => {},
         })
       : null;
-    const mcpServer = createGamigeMcpServer(apiClient, { dazogeClient });
+    const impexClient = impexFetch
+      ? new ImpexApiClient({
+          cache: new NoopCacheStore(),
+          fetchFn: impexFetch,
+        })
+      : null;
+    const mcpServer = createGamigeMcpServer(apiClient, {
+      dazogeClient,
+      impexClient,
+    });
     const mcpClient = new Client({ name: "test-client", version: "1.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 
@@ -61,7 +75,7 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       await mcpServer.close();
     });
 
-    return { mcpClient, apiClient, dazogeClient };
+    return { mcpClient, apiClient, dazogeClient, impexClient };
   }
 
   it("lists all 10 tools and includes disclaimers on gamige-only tools", async () => {
@@ -795,5 +809,87 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       "ორი ნაბიჯი",
       "სპარი",
     ]);
+  });
+
+  it("supports list_stores(source='impex'), Impex pharmacy search, and compare_product_prices('impex:...')", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({
+        results: [
+          { id: "g1", name: "იბუპროფენი 200მგ 50 ტაბლეტი", prices: { Aversi: 3.99 }, storeType: "pharmacy" },
+        ],
+        total: 1,
+        page: 1,
+        limit: 200,
+      }),
+    );
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "იბუპროფენი", page: 1, hasMore: false, items: [] }),
+    );
+    const impexFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      if (String(input).includes("/Products/Get/444966")) {
+        return jsonResp({
+          productId: 444966,
+          name: "Co-Irda-კო-ირდა ტაბლეტი 300მგ/12.5მგ.N28",
+          price: 15,
+          discountedPrice: 14.7,
+          discountPercent: 2,
+          inStock: true,
+          quantityInPackage: 28,
+        });
+      }
+      return jsonResp({
+        products: [
+          {
+            productId: 478244,
+            name: "IBUPROFEN-იბუპროფენი ტაბლეტი 200მგ.N50",
+            price: 4.96,
+            discountedPrice: 4.96,
+            discountPercent: 0,
+            inStock: true,
+            quantityInPackage: 50,
+          },
+        ],
+        totalCount: 1,
+        pageNumber: 1,
+        pageSize: 60,
+        totalPages: 1,
+      });
+    });
+
+    const { mcpClient } = await setup(gamigeFetch, dazogeFetch, impexFetch);
+
+    const impexStores = parseToolJson(
+      await mcpClient.callTool({
+        name: "list_stores",
+        arguments: { source: "impex" },
+      }),
+    );
+    expect(impexStores.count).toBe(1);
+    expect((impexStores.stores as Array<{ canonicalName: string }>)[0]?.canonicalName).toBe(
+      "იმპექსი",
+    );
+
+    const search = parseToolJson(
+      await mcpClient.callTool({
+        name: "search_products",
+        arguments: { q: "იბუპროფენი", store_type: "pharmacy", sort: "unit_price_asc" },
+      }),
+    );
+    expect(search.sourceStatus).toEqual({ gamige: "ok", dazoge: "ok", impex: "ok" });
+    expect((search.cheapestByStore as Array<{ store: string }>).map((c) => c.store)).toContain(
+      "იმპექსი",
+    );
+
+    const compare = parseToolJson(
+      await mcpClient.callTool({
+        name: "compare_product_prices",
+        arguments: { product_id: "impex:444966" },
+      }),
+    );
+    expect(compare.sourceStatus).toEqual({ gamige: "skipped", dazoge: "skipped", impex: "ok" });
+    expect((compare.stores as Array<{ store: string; url: string }>)[0]).toMatchObject({
+      store: "იმპექსი",
+      url: "https://myimpex.ge/product/444966",
+    });
   });
 });
