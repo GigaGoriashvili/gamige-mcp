@@ -6,7 +6,7 @@
     <title>Gamige — Georgian Retail Price Aggregator (MCP)</title>
     <meta
       name="description"
-      content="Gamige is a Model Context Protocol (MCP) aggregator server combining gamige.com and dazoge.info for Georgian retail price comparison, barcode lookup, discounts, unit prices, fuel prices, mobile tariffs, and nearest branches."
+      content="Gamige is a Model Context Protocol (MCP) aggregator server combining gamige.com, dazoge.info, and myimpex.ge for Georgian retail price comparison, barcode lookup, discounts, unit prices, pharmaceutical metadata, fuel prices, mobile tariffs, nearest branches, and live pharmacy branch stock."
     />
     <link rel="canonical" href="https://gamige-mcp.vercel.app/" />
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -68,24 +68,28 @@
       <p>
         Gamige is a unified Model Context Protocol (MCP) aggregator server for
         comparing retail prices across Georgia. It combines data from
-        <strong>gamige.com</strong> and <strong>dazoge.info</strong> behind a
-        single interface for AI assistants.
+        <strong>gamige.com</strong>, <strong>dazoge.info</strong>, and
+        <strong>myimpex.ge</strong> behind a single interface for AI assistants.
       </p>
 
       <h2>Capabilities</h2>
       <ul>
         <li>
-          <strong>Product search &amp; comparison:</strong> Search across 25
+          <strong>Product search &amp; comparison:</strong> Search across 27
           grocery, pharmacy, and alcohol chains with canonical Georgian store
-          names and standardized unit prices (per 100g, 1L, tablet, or unit).
+          names, standardized unit prices (per 100g, 1L, tablet, or unit), and
+          structured pharmaceutical metadata (active ingredient, prescription
+          group, ATC code) for Impex products.
         </li>
         <li>
-          <strong>Barcode lookup:</strong> Look up EAN/UPC barcodes across both
-          sources with optional nutrition analysis.
+          <strong>Barcode lookup:</strong> Look up EAN/UPC barcodes across
+          gamige.com and dazoge.info with optional nutrition analysis.
         </li>
         <li>
           <strong>Local utilities:</strong> Top discounts, category listings,
-          fuel prices, mobile operator tariffs, and nearest branch lookup.
+          fuel prices, mobile operator tariffs, and nearest branch lookup
+          (including Impex pharmacies across Georgia and live per-branch
+          medicine stock).
         </li>
       </ul>
 
@@ -96,7 +100,8 @@
       </p>
     </main>
     <footer>
-      Aggregating public pricing data from gamige.com and dazoge.info.
+      Aggregating public pricing data from gamige.com, dazoge.info, and
+      myimpex.ge.
     </footer>
   </body>
 </html>
