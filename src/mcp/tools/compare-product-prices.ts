@@ -18,14 +18,14 @@ export function registerCompareProductPricesTool(
     {
       title: "Compare Product Prices",
       description:
-        "Compare a product's prices across all available Georgian stores aggregated from gamige.com, dazoge.info, and myimpex.ge using any `product_id` returned by `search_products`, `lookup_barcode`, or `get_top_discounts` (including `dazoge:...` and `impex:...` composite IDs, synthetic store IDs, or numeric barcodes). Returns canonical Georgian store names, store-by-store prices, pre-computed standardized `unitPrice` (per 100g, 1L, 1 tablet, or 1 unit when parseable), price deltas, discounts, stock status, direct store URLs (when available), source status, and for Impex items structured `pharmacyMeta` (`generic`, `dispensingGroup`, `prescriptionRequired`, `country`, `isReferential`, `pharmacotherapeuticGroup`, and `atcCode` when available). Always mention if `pharmacyMeta.prescriptionRequired` is `true`, and for `impex:<id>` products you can call `find_nearest_branches` with `product_id: \"impex:<id>\"` and GPS coordinates to find the nearest in-stock Impex pharmacy. gamige.com, dazoge.info, and myimpex.ge are equally reliable sources — do NOT add generic in-store verification disclaimers or single out any source. Mention verifying in-store ONLY when `priceConflicts` is non-empty, noting neutrally that sources report differing active prices for that store.",
+        "Compare a product's prices across available Georgian stores using any `product_id` returned by `search_products`, `lookup_barcode`, or `get_top_discounts` (including source-prefixed composite IDs or numeric barcodes). Returns canonical Georgian store names, store-by-store prices, standardized `unitPrice` when parseable, price deltas, discounts, stock status, direct store URLs (when available), `sourceStatus`, optional metadata such as `pharmacyMeta`, and optional `hints`/`warnings`. Follow any returned `hints` (e.g. prescription or live branch stock guidance). All aggregated sources are equally reliable — mention verifying in-store ONLY when `priceConflicts` is non-empty, noting neutrally that sources report differing active prices for that store.",
       inputSchema: {
         product_id: z
           .string()
           .trim()
           .min(1)
           .describe(
-            "Product ID from search/lookup (e.g. '7541', 'dazoge:4860051004237', 'dazoge:nikora_NKR3045477', 'impex:444966', or a barcode).",
+            "Product ID returned by search/lookup (e.g. '7541', 'dazoge:4860051004237', 'impex:444966', or a numeric barcode).",
           ),
         lang: LANG_SCHEMA.optional(),
       },

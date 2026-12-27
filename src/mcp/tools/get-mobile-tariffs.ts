@@ -5,7 +5,7 @@ import { formatMobileTariffs } from "../../domain/formatters.js";
 import {
   formatToolError,
   GAMIGE_ONLY_COVERAGE_NOTE,
-  GAMIGE_ONLY_TOOL_DISCLAIMER,
+  SOURCE_COVERAGE_TOOL_NOTE,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
 } from "./helpers.js";
@@ -19,7 +19,7 @@ export function registerGetMobileTariffsTool(
     {
       title: "Get Mobile Operator Tariffs",
       description:
-        `Get Georgian mobile operator (Magti, Silknet, Cellfie) packages and tariff comparisons with optional filtering by operator, category, validity period, or max price.${GAMIGE_ONLY_TOOL_DISCLAIMER}`,
+        `Get Georgian mobile operator (Magti, Silknet, Cellfie) packages and tariff comparisons with optional filtering by operator, category, validity period, or max price.${SOURCE_COVERAGE_TOOL_NOTE}`,
       inputSchema: {
         operator: z
           .string()

@@ -32,12 +32,18 @@ import {
   roundMoney,
 } from "./formatters.js";
 import {
+  appendSearchCapabilityHints,
+  appendUniqueHint,
+  collectCompareCapabilityHints,
+} from "./hints.js";
+import {
   canonicalizeStoreName,
   findStoreByDazogeSlug,
   findStoreDefinition,
   isDazogeSectorSupported,
   isGamigeSectorSupported,
   isImpexSectorSupported,
+  normalizeSectorFilter,
   normalizeStoreKey,
   resolveStoreQuery,
   type DataSource,
@@ -2006,10 +2012,12 @@ export class PriceAggregatorService {
 
     if (gamigeCompare && !dazogeProduct) {
       const base = formatCompareResult(gamigeCompare, gamigeUrls, this.gamigeBaseUrl);
+      const hints = collectCompareCapabilityHints(base.product);
       return {
         ...base,
         sourceStatus,
         ...(warnings.length > 0 ? { warnings } : {}),
+        ...(hints.length > 0 ? { hints } : {}),
       };
     }
 
@@ -2093,6 +2101,10 @@ export class PriceAggregatorService {
     if (warnings.length > 0) {
       result.warnings = warnings;
     }
+    const hints = collectCompareCapabilityHints(result.product);
+    if (hints.length > 0) {
+      result.hints = hints;
+    }
 
     return result;
   }
@@ -2103,7 +2115,7 @@ export class PriceAggregatorService {
     const limit = params.limit ?? 60;
     const page = params.page ?? 1;
     const trimmedQuery = params.q?.trim() || undefined;
-    const storeType = params.storeType?.trim() || undefined;
+    const storeType = normalizeSectorFilter(params.storeType) ?? undefined;
     const category = params.category?.trim() || undefined;
     const storeRaw = params.store?.trim() || undefined;
     const allStores = params.allStores === true;
@@ -3400,6 +3412,10 @@ export class PriceAggregatorService {
         }
       }
     }
+    appendSearchCapabilityHints(hints, {
+      products: sliced,
+      cheapestByStore,
+    });
 
     const filters: AggregatedSearchResult["filters"] = {
       storeType: storeType ?? null,
@@ -3483,21 +3499,24 @@ export class PriceAggregatorService {
         includeDetail: true,
       });
 
+      const product: FormattedCompareResult["product"] = {
+        id: makeImpexCompositeId(impexProduct.productId),
+        name: impexProduct.name,
+        size: syntheticSize,
+        category: impexProduct.categoryName,
+        storeType: "pharmacy",
+        barcode: null,
+        url: impexUrl,
+        urls: { impex: impexUrl },
+        sources: ["impex"],
+        image: impexProduct.imageUrl,
+        priceTrend: null,
+        ...(pharmacyMeta ? { pharmacyMeta } : {}),
+      };
+      const hints = collectCompareCapabilityHints(product);
+
       return {
-        product: {
-          id: makeImpexCompositeId(impexProduct.productId),
-          name: impexProduct.name,
-          size: syntheticSize,
-          category: impexProduct.categoryName,
-          storeType: "pharmacy",
-          barcode: null,
-          url: impexUrl,
-          urls: { impex: impexUrl },
-          sources: ["impex"],
-          image: impexProduct.imageUrl,
-          priceTrend: null,
-          ...(pharmacyMeta ? { pharmacyMeta } : {}),
-        },
+        product,
         currency: "GEL",
         bestPrice: merged.bestPrice,
         unitPrice: merged.bestPrice
@@ -3507,6 +3526,7 @@ export class PriceAggregatorService {
         priceConflicts: merged.priceConflicts,
         stores: merged.stores,
         sourceStatus,
+        ...(hints.length > 0 ? { hints } : {}),
       };
     }
 
@@ -3901,6 +3921,16 @@ export class PriceAggregatorService {
     if (gamigeProduct) activeSources.push("gamige");
     if (dazogeProduct) activeSources.push("dazoge");
 
+    const hints: string[] = [];
+    if (comparison?.hints) {
+      for (const hint of comparison.hints) {
+        appendUniqueHint(hints, hint);
+      }
+    }
+    for (const hint of collectCompareCapabilityHints(formattedProduct)) {
+      appendUniqueHint(hints, hint);
+    }
+
     return {
       found: true,
       barcode: trimmed,
@@ -3908,6 +3938,7 @@ export class PriceAggregatorService {
       sources: activeSources,
       sourceStatus,
       warnings,
+      ...(hints.length > 0 ? { hints } : {}),
       product: formattedProduct,
       comparison,
       nutrition,

@@ -5,7 +5,7 @@ import { formatCompactDiscountProduct, formatProduct } from "../../domain/format
 import {
   formatToolError,
   GAMIGE_ONLY_COVERAGE_NOTE,
-  GAMIGE_ONLY_TOOL_DISCLAIMER,
+  SOURCE_COVERAGE_TOOL_NOTE,
   jsonResult,
   LANG_SCHEMA,
   READ_ONLY_ANNOTATIONS,
@@ -21,7 +21,7 @@ export function registerGetTopDiscountsTool(
     {
       title: "Get Top Discounts",
       description:
-        `Get top current savings, discounts, and biggest cross-store price differences on gamige.com.${GAMIGE_ONLY_TOOL_DISCLAIMER}`,
+        `Get top current savings, discounts, and biggest cross-store price differences across tracked stores.${SOURCE_COVERAGE_TOOL_NOTE}`,
       inputSchema: {
         lang: LANG_SCHEMA.optional(),
         limit: z

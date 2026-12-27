@@ -801,4 +801,59 @@ describe("formatters", () => {
     });
     expect("hints" in foundWithoutHints).toBe(false);
   });
+
+  it("forwards non-empty hints in formatCompactCompareResult and merges/deduplicates comparison hints in formatCompactBarcodeResult", () => {
+    const cmp = formatCompareResult(
+      {
+        product: { id: "impex:444966", name: "Co-Irda", prices: { "იმპექსი": 14.7 } },
+        bestPrice: { store: "იმპექსი", price: 14.7 },
+        stores: [{ store: "იმპექსი", price: 14.7, delta: 0, inStock: true, oldPrice: null }],
+      },
+      [],
+      "https://gamige.com",
+    );
+
+    expect("hints" in formatCompactCompareResult(cmp)).toBe(false);
+    expect("hints" in formatCompactCompareResult({ ...cmp, hints: [] })).toBe(false);
+    expect(
+      formatCompactCompareResult({ ...cmp, hints: ["Hint A", "Hint B"] }).hints,
+    ).toEqual(["Hint A", "Hint B"]);
+
+    const foundProd = formatProduct(
+      {
+        id: "impex:444966",
+        name: "Co-Irda",
+        prices: { "იმპექსი": 14.7 },
+        storeType: "pharmacy",
+      },
+      "https://gamige.com",
+    );
+    const merged = formatCompactBarcodeResult({
+      found: true,
+      barcode: "4860051004237",
+      currency: "GEL",
+      sources: ["gamige"],
+      sourceStatus: { gamige: "ok", dazoge: "skipped" },
+      warnings: [],
+      hints: ["Shared hint", "Result hint"],
+      product: foundProd,
+      comparison: { ...cmp, hints: ["Shared hint", "Compare hint"] },
+      nutrition: null,
+    });
+    expect(merged.hints).toEqual(["Shared hint", "Result hint", "Compare hint"]);
+
+    const emptyMerged = formatCompactBarcodeResult({
+      found: true,
+      barcode: "4860051004237",
+      currency: "GEL",
+      sources: ["gamige"],
+      sourceStatus: { gamige: "ok", dazoge: "skipped" },
+      warnings: [],
+      hints: [],
+      product: foundProd,
+      comparison: { ...cmp, hints: [] },
+      nutrition: null,
+    });
+    expect("hints" in emptyMerged).toBe(false);
+  });
 });

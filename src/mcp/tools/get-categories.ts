@@ -2,10 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { GamigeApiClient } from "../../client/gamige-client.js";
 import { formatCategories } from "../../domain/formatters.js";
+import { normalizeSectorFilter } from "../../domain/store-registry.js";
 import {
   formatToolError,
   GAMIGE_ONLY_COVERAGE_NOTE,
-  GAMIGE_ONLY_TOOL_DISCLAIMER,
+  SOURCE_COVERAGE_TOOL_NOTE,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
 } from "./helpers.js";
@@ -19,7 +20,7 @@ export function registerGetCategoriesTool(
     {
       title: "Get Categories",
       description:
-        `List available product categories and item counts for a given sector (\`store_type\`) on gamige.com. Call this before using the \`category\` filter in \`search_products\`, because \`grocery\` uses English slugs (e.g. 'dairy', 'drinks', 'snacks') while other sectors ('pharmacy', 'electronics', 'perfume', 'tires', 'construction', 'restaurants') use Georgian category names. Note: the 'alcohol' sector is available via \`search_products\` (dazoge.info) without category filtering.${GAMIGE_ONLY_TOOL_DISCLAIMER}`,
+        `List available product categories and item counts for a given sector (\`store_type\`). Call this before using the \`category\` filter in \`search_products\`, because \`grocery\` uses English slugs (e.g. 'dairy', 'drinks', 'snacks') while other sectors ('pharmacy', 'electronics', 'perfume', 'tires', 'construction', 'restaurants') use Georgian category names. Note: the 'alcohol' sector is available via \`search_products\` without category filtering.${SOURCE_COVERAGE_TOOL_NOTE}`,
       inputSchema: {
         store_type: z
           .string()
@@ -33,7 +34,7 @@ export function registerGetCategoriesTool(
     },
     async (args) => {
       try {
-        const storeType = args.store_type || "grocery";
+        const storeType = normalizeSectorFilter(args.store_type) ?? "grocery";
         const response = await client.getCategoryCounts(storeType);
         const formatted = formatCategories(response.counts ?? {}, storeType);
         return jsonResult({

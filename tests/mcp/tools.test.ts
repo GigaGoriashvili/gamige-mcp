@@ -78,7 +78,7 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     return { mcpClient, apiClient, dazogeClient, impexClient };
   }
 
-  it("lists all 10 tools and includes disclaimers on gamige-only tools", async () => {
+  it("lists all 10 tools with source-agnostic descriptions and enum-free list_stores filters", async () => {
     const { mcpClient } = await setup(vi.fn<typeof fetch>());
     const { tools } = await mcpClient.listTools();
 
@@ -96,12 +96,26 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       "search_products",
     ]);
 
+    for (const tool of tools) {
+      expect(tool.description).not.toMatch(/gamige\.com|dazoge\.info|myimpex\.ge/i);
+    }
+
     const searchTool = tools.find((t) => t.name === "search_products");
     expect(searchTool?.description).toContain("get_categories");
     expect(searchTool?.description).toContain("list_stores");
     expect(searchTool?.description).toContain("grocery");
 
-    for (const gamigeOnly of [
+    const listStoresTool = tools.find((t) => t.name === "list_stores");
+    const listStoresProps = listStoresTool?.inputSchema?.properties as Record<
+      string,
+      Record<string, unknown>
+    >;
+    expect(listStoresProps?.sector?.type).toBe("string");
+    expect(listStoresProps?.sector?.enum).toBeUndefined();
+    expect(listStoresProps?.source?.type).toBe("string");
+    expect(listStoresProps?.source?.enum).toBeUndefined();
+
+    for (const coverageNoted of [
       "get_top_discounts",
       "get_categories",
       "get_product_nutrition",
@@ -109,8 +123,8 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       "get_mobile_tariffs",
       "find_nearest_branches",
     ]) {
-      const tool = tools.find((t) => t.name === gamigeOnly);
-      expect(tool?.description).toContain("exclusively from gamige.com");
+      const tool = tools.find((t) => t.name === coverageNoted);
+      expect(tool?.description).toContain("coverageNote");
     }
   });
 
@@ -960,11 +974,13 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
 
     const { mcpClient } = await setup(gamigeFetch, undefined, impexFetch);
 
-    // Description truthfully reflects multi-source branch & stock support when Impex is enabled
+    // Description stays static and source-agnostic regardless of enabled branch sources
     const { tools } = await mcpClient.listTools();
     const branchTool = tools.find((t) => t.name === "find_nearest_branches");
-    expect(branchTool?.description).toContain("myimpex.ge");
     expect(branchTool?.description).toContain("product_id");
+    expect(branchTool?.description).toContain("sourceStatus");
+    expect(branchTool?.description).toContain("coverageNote");
+    expect(branchTool?.description).not.toMatch(/gamige\.com|dazoge\.info|myimpex\.ge/i);
     expect(branchTool?.description).not.toContain("exclusively from gamige.com");
 
     // 1. Impex-only store filter ("Impex" alias) skips gamige
@@ -1261,5 +1277,110 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       }),
     );
     expect("hints" in rich).toBe(false);
+  });
+
+  it("supports list_stores aliases/unknown-filter hints and emits conditional Impex hints over MCP", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const q = new URL(String(input)).searchParams.get("q") ?? "";
+      if (q === "რძე") {
+        return jsonResp({
+          results: [
+            { id: "g-milk", name: "რძე 1ლ", prices: { Carrefour: 3.5, Goodwill: 3.7, SPAR: 3.6 }, storeType: "grocery" },
+          ],
+          total: 1,
+          page: 1,
+          limit: 100,
+        });
+      }
+      return jsonResp({ results: [], total: 0, page: 1, limit: 100 });
+    });
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "", page: 1, hasMore: false, items: [] }),
+    );
+    const impexFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      if (String(input).includes("/Products/Get/444966")) {
+        return jsonResp({
+          productId: 444966,
+          name: "Co-Irda 300mg.N28",
+          price: 15,
+          discountedPrice: 14.7,
+          inStock: true,
+          productAttributes: [
+            { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+          ],
+        });
+      }
+      return jsonResp({
+        products: [
+          {
+            productId: 444966,
+            name: "Co-Irda 300mg.N28",
+            price: 15,
+            discountedPrice: 14.7,
+            inStock: true,
+            productAttributes: [
+              { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+            ],
+          },
+        ],
+        totalCount: 1,
+        pageNumber: 1,
+        pageSize: 60,
+        totalPages: 1,
+      });
+    });
+
+    const { mcpClient } = await setup(gamigeFetch, dazogeFetch, impexFetch);
+
+    // Enum-free list_stores accepts aliases and unknown values gracefully
+    const aliasStores = parseToolJson(
+      await mcpClient.callTool({
+        name: "list_stores",
+        arguments: { sector: "Pharmacies", source: "myimpex.ge" },
+      }),
+    );
+    expect(aliasStores.count).toBe(1);
+    expect(aliasStores.availableSectors).toEqual(["grocery", "pharmacy", "alcohol"]);
+    expect(aliasStores.availableSources).toEqual(["gamige", "dazoge", "impex"]);
+    expect("hints" in aliasStores).toBe(false);
+
+    const unknownStores = parseToolJson(
+      await mcpClient.callTool({
+        name: "list_stores",
+        arguments: { sector: "spaceships", source: "unknown" },
+      }),
+    );
+    expect(unknownStores.count).toBe(0);
+    expect((unknownStores.hints as string[]).length).toBe(2);
+
+    // Regular grocery search emits zero hints
+    const grocery = parseToolJson(
+      await mcpClient.callTool({
+        name: "search_products",
+        arguments: { q: "რძე", store_type: "Groceries" },
+      }),
+    );
+    expect("hints" in grocery).toBe(false);
+
+    // Impex Rx search & compare emit prescription and live branch stock hints
+    const impexSearch = parseToolJson(
+      await mcpClient.callTool({
+        name: "search_products",
+        arguments: { q: "კო-ირდა", store_type: "Pharmacies" },
+      }),
+    );
+    const searchHints = impexSearch.hints as string[];
+    expect(searchHints.some((h) => h.includes("Prescription notice:"))).toBe(true);
+    expect(searchHints.some((h) => h.includes("Live branch stock:"))).toBe(true);
+
+    const impexCompare = parseToolJson(
+      await mcpClient.callTool({
+        name: "compare_product_prices",
+        arguments: { product_id: "impex:444966" },
+      }),
+    );
+    const compareHints = impexCompare.hints as string[];
+    expect(compareHints.some((h) => h.includes("Prescription notice:"))).toBe(true);
+    expect(compareHints.some((h) => h.includes("product_id='impex:444966'"))).toBe(true);
   });
 });

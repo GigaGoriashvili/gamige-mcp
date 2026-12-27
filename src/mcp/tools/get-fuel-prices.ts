@@ -5,7 +5,7 @@ import { formatFuelPrices } from "../../domain/formatters.js";
 import {
   formatToolError,
   GAMIGE_ONLY_COVERAGE_NOTE,
-  GAMIGE_ONLY_TOOL_DISCLAIMER,
+  SOURCE_COVERAGE_TOOL_NOTE,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
 } from "./helpers.js";
@@ -19,7 +19,7 @@ export function registerGetFuelPricesTool(
     {
       title: "Get Fuel Prices",
       description:
-        `Get current fuel prices in Georgia across companies (Wissol, Lukoil, SOCAR, Portal, Gulf, Rompetrol, etc.) and fuel types, sorted by price ascending. Automatically retries briefly if the upstream feed is warming up.${GAMIGE_ONLY_TOOL_DISCLAIMER}`,
+        `Get current fuel prices in Georgia across companies (Wissol, Lukoil, SOCAR, Portal, Gulf, Rompetrol, etc.) and fuel types, sorted by price ascending. Automatically retries briefly if the upstream feed is warming up.${SOURCE_COVERAGE_TOOL_NOTE}`,
       inputSchema: {
         fuel_type: z
           .string()

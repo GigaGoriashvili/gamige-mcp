@@ -9,19 +9,21 @@ export function registerListStoresTool(server: McpServer): void {
     {
       title: "List Supported Stores",
       description:
-        "List supported Georgian grocery, pharmacy, and alcohol store chains across gamige.com, dazoge.info, and myimpex.ge ('იმპექსი'), including their canonical Georgian names, English names, slugs, sectors, and source coverage. Use any returned Georgian name, English name, or dazogeSlug as the `store` filter in `search_products`.",
+        "List supported Georgian retail, pharmacy, and specialty store chains across aggregated sources, including canonical Georgian names, English names, slugs, sectors, and source coverage. Returns `availableSectors` and `availableSources` dynamically; use any returned Georgian name, English name, or slug as the `store` filter in `search_products`.",
       inputSchema: {
         sector: z
-          .enum(["grocery", "pharmacy", "alcohol"])
+          .string()
+          .trim()
           .optional()
           .describe(
-            "Optional sector filter: 'grocery', 'pharmacy', or 'alcohol'.",
+            "Optional sector filter (examples: 'grocery', 'pharmacy', 'alcohol'). Check `availableSectors` in the response for registered sectors.",
           ),
         source: z
-          .enum(["gamige", "dazoge", "impex"])
+          .string()
+          .trim()
           .optional()
           .describe(
-            "Optional upstream source filter: 'gamige', 'dazoge', or 'impex'.",
+            "Optional upstream source filter (examples: 'gamige', 'dazoge', 'impex'). Check `availableSources` in the response for active sources.",
           ),
       },
       annotations: READ_ONLY_ANNOTATIONS,

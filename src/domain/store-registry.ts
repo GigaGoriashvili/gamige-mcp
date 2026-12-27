@@ -422,12 +422,101 @@ export function isImpexSectorSupported(sector: string | undefined): boolean {
   );
 }
 
+const AVAILABLE_SECTORS: readonly StoreSector[] = (() => {
+  const seen = new Set<StoreSector>();
+  for (const def of STORE_REGISTRY) {
+    seen.add(def.sector);
+  }
+  return [...seen];
+})();
+
+const AVAILABLE_SOURCES: readonly DataSource[] = (() => {
+  const seen = new Set<DataSource>();
+  for (const def of STORE_REGISTRY) {
+    for (const source of def.sources) {
+      seen.add(source);
+    }
+  }
+  return [...seen];
+})();
+
+const SECTOR_FILTER_ALIASES: Readonly<Record<string, StoreSector>> = {
+  groceries: "grocery",
+  supermarket: "grocery",
+  supermarkets: "grocery",
+  pharmacies: "pharmacy",
+  drugstore: "pharmacy",
+  drugstores: "pharmacy",
+  liquor: "alcohol",
+  spirits: "alcohol",
+};
+
+const SOURCE_FILTER_ALIASES: Readonly<Record<string, DataSource>> = {
+  "gamige.com": "gamige",
+  "dazoge.info": "dazoge",
+  myimpex: "impex",
+  "myimpex.ge": "impex",
+  "იმპექსი": "impex",
+};
+
+export function getAvailableStoreSectors(): StoreSector[] {
+  return [...AVAILABLE_SECTORS];
+}
+
+export function getAvailableDataSources(): DataSource[] {
+  return [...AVAILABLE_SOURCES];
+}
+
+export function normalizeSectorFilter(raw: string | undefined): string | null {
+  if (!raw) {
+    return null;
+  }
+  const normalized = normalizeStoreKey(raw);
+  if (!normalized) {
+    return null;
+  }
+  return SECTOR_FILTER_ALIASES[normalized] ?? normalized;
+}
+
+export function normalizeSourceFilter(raw: string | undefined): string | null {
+  if (!raw) {
+    return null;
+  }
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/^www\./, "")
+    .replace(/\/.*$/, "")
+    .trim();
+  if (!cleaned) {
+    return null;
+  }
+  const alias = SOURCE_FILTER_ALIASES[cleaned];
+  if (alias) {
+    return alias;
+  }
+  if ((AVAILABLE_SOURCES as readonly string[]).includes(cleaned)) {
+    return cleaned;
+  }
+  const withoutTld = cleaned.replace(/\.(com|info|ge|org|net)$/, "");
+  if (
+    withoutTld &&
+    (AVAILABLE_SOURCES as readonly string[]).includes(withoutTld)
+  ) {
+    return withoutTld;
+  }
+  return cleaned;
+}
+
 export interface ListStoresResult {
   count: number;
   filters: {
     sector: string | null;
-    source: DataSource | null;
+    source: string | null;
   };
+  availableSectors: StoreSector[];
+  availableSources: DataSource[];
   stores: Array<{
     canonicalName: string;
     englishName: string;
@@ -437,21 +526,27 @@ export interface ListStoresResult {
     sources: DataSource[];
   }>;
   gamigeOnlySectors: StoreSector[];
+  hints?: string[];
   note: string;
 }
 
 export function listStores(filters: {
   sector?: string;
-  source?: DataSource;
+  source?: string;
 } = {}): ListStoresResult {
-  const sectorFilter = filters.sector?.trim().toLowerCase() || null;
-  const sourceFilter = filters.source ?? null;
+  const sectorFilter = normalizeSectorFilter(filters.sector);
+  const sourceFilter = normalizeSourceFilter(filters.source);
+  const availableSectors = getAvailableStoreSectors();
+  const availableSources = getAvailableDataSources();
 
   const filtered = STORE_REGISTRY.filter((def) => {
     if (sectorFilter && def.sector !== sectorFilter) {
       return false;
     }
-    if (sourceFilter && !def.sources.includes(sourceFilter)) {
+    if (
+      sourceFilter &&
+      !(def.sources as readonly string[]).includes(sourceFilter)
+    ) {
       return false;
     }
     return true;
@@ -464,15 +559,42 @@ export function listStores(filters: {
     sources: [...def.sources],
   }));
 
+  const hints: string[] = [];
+  if (
+    sectorFilter &&
+    !(availableSectors as readonly string[]).includes(sectorFilter)
+  ) {
+    if ((GAMIGE_ONLY_SECTORS as readonly string[]).includes(sectorFilter)) {
+      hints.push(
+        `Sector '${sectorFilter}' is covered via search_products(store_type: '${sectorFilter}') without an enumerated chain registry.`,
+      );
+    } else {
+      hints.push(
+        `Unknown sector '${sectorFilter}'. Registered sectors: ${availableSectors.join(", ")} (plus unenumerated sectors: ${GAMIGE_ONLY_SECTORS.join(", ")}).`,
+      );
+    }
+  }
+  if (
+    sourceFilter &&
+    !(availableSources as readonly string[]).includes(sourceFilter)
+  ) {
+    hints.push(
+      `Unknown source '${sourceFilter}'. Available sources: ${availableSources.join(", ")}.`,
+    );
+  }
+
   return {
     count: filtered.length,
     filters: {
       sector: sectorFilter,
       source: sourceFilter,
     },
+    availableSectors,
+    availableSources,
     stores: filtered,
     gamigeOnlySectors: [...GAMIGE_ONLY_SECTORS],
+    ...(hints.length > 0 ? { hints } : {}),
     note:
-      "All listed grocery, pharmacy (including direct myimpex.ge / 'იმპექსი'), and alcohol chains can be passed to `search_products` using Georgian name, English name, or dazogeSlug. Additional stores in electronics, perfume, tires, construction, and restaurants are covered exclusively via gamige.com (not exhaustively enumerated here).",
+      "All listed chains can be passed to `search_products` using Georgian name, English name, or slug. Additional stores in electronics, perfume, tires, construction, and restaurants are covered without an exhaustive registry here (pass `store_type` to `search_products`).",
   };
 }

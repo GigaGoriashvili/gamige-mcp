@@ -176,6 +176,7 @@ export interface CompactCompareResult {
   stores: CompactCompareStore[];
   sourceStatus?: SourceStatusMap;
   warnings?: string[];
+  hints?: string[];
 }
 
 export interface CompareStoreDetail {
@@ -221,6 +222,7 @@ export interface FormattedCompareResult {
   stores: CompareStoreDetail[];
   sourceStatus?: SourceStatusMap;
   warnings?: string[];
+  hints?: string[];
 }
 
 export interface AggregatedBarcodeResult {

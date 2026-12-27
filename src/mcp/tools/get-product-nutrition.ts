@@ -4,7 +4,7 @@ import type { GamigeApiClient } from "../../client/gamige-client.js";
 import {
   errorResult,
   GAMIGE_ONLY_COVERAGE_NOTE,
-  GAMIGE_ONLY_TOOL_DISCLAIMER,
+  SOURCE_COVERAGE_TOOL_NOTE,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
 } from "./helpers.js";
@@ -18,7 +18,7 @@ export function registerGetProductNutritionTool(
     {
       title: "Get Product Nutrition & Analysis",
       description:
-        `Get nutrition facts (calories, sugar, fat, salt, protein, carbs, fiber, saturated fat), ingredients, allergens, Nutri-Score, NOVA group, Yuka/health scores, and analysis for a product by barcode and/or name. If barcode analysis is unavailable and name is provided, automatically falls back to name-based analysis. Gracefully returns null fields if data is unavailable.${GAMIGE_ONLY_TOOL_DISCLAIMER}`,
+        `Get nutrition facts (calories, sugar, fat, salt, protein, carbs, fiber, saturated fat), ingredients, allergens, Nutri-Score, NOVA group, Yuka/health scores, and analysis for a product by barcode and/or name. If barcode analysis is unavailable and name is provided, automatically falls back to name-based analysis. Gracefully returns null fields if data is unavailable.${SOURCE_COVERAGE_TOOL_NOTE}`,
       inputSchema: {
         barcode: z
           .string()

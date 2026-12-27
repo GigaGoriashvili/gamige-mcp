@@ -12,7 +12,7 @@ Ready for both **Vercel Serverless (Hobby)** deployment and local Node.js / Expr
 - **Barcode merging, `inStock` priority & deduplication**: merges identical EAN/UPC barcodes (including multi-store `dazoge.info` offers sharing a barcode) across sources, deduplicates matching prices, ranks `inStock: true` ahead of `inStock: false` when computing `bestPrice`/`priceSpread`, conservatively collapses barcode-less near-duplicates (`collapseNearDuplicates`) with drug-dosage mismatch protection (`300მგ` vs `150მგ`) and Impex internal SKU deduplication, and reports symmetric `priceConflicts` when sources report `inStock: true` with different active prices.
 - **Standardized unit-price calculation & bulk-sack protection**: parses Georgian/English weights, volumes, multipacks, piece counts (including multi-piece overrides over generic `"1 ცალი"` sizes with ERP carton and grocery `N6`/`N7` diaper guards), and pharmacy pack notations (`.N28`, `#50`, concentrations like `100მგ/5მლ 120მლ`, ampoules, baby diaper weight ranges, and Impex structured `quantityInPackage` fallback) (`src/domain/unit-price.ts`) to return exact server-computed `unitPrice` fields (per `100გრ`, `1ლ`, `ტაბ`, or `ც`), rejects non-positive (`<= 0`) prices, and flags/demotes suspected wholesale per-kg bulk-sack listings (`pricePerKgSuspected`).
 - **Compact MCP payloads**: `search_products`, `compare_product_prices`, `lookup_barcode` (single unified payload without duplicate `comparison`), and `get_top_discounts` omit `null`/redundant fields and format `unitPrice` as a concise string to maximize result capacity per response.
-- **Explicit coverage disclaimers**: `gamige.com`-only tools include disclaimers in both tool descriptions and response metadata (`coverageNote`).
+- **Zero-reconnect MCP contract & dynamic guidance**: tool descriptions and `SERVER_INSTRUCTIONS` stay source-agnostic (no hardcoded upstream domains or source-specific capabilities), `list_stores` accepts free-form `sector`/`source` strings with alias normalization and returns `availableSectors`/`availableSources` dynamically, and source-specific guidance (prescription notices, live branch stock instructions, and `coverageNote` disclaimers) is emitted conditionally at runtime via `hints` and response metadata — so adding new sources, chains, or sectors takes effect on deploy without client Reconnect / Refresh.
 - **Stateless Streamable HTTP** (`POST`, `GET`, `DELETE`, `OPTIONS` CORS preflight) with zero in-memory session storage — safe for serverless environments.
 - **Multi-user token authentication (fail-closed)** supporting static env vars (`MCP_AUTH_TOKENS`) and dynamic **Upstash Redis** tokens (add/rotate/remove users **without redeploying**), accepting `Authorization: Bearer <token>` and `?token=<token>` via `crypto.timingSafeEqual`. If Redis is configured and fails on a cold start with no env fallback tokens, the server fails closed with `HTTP 503` (`AuthBackendUnavailableError`) and sends a critical alert.
 - **Safe logging**: logs only the authenticated user's name (`user=<name>`) and never logs tokens or raw URLs.
@@ -60,6 +60,7 @@ gamige-mcp/
 │   ├── domain/
 │   │   ├── aggregator.ts          # PriceAggregatorService (N-source merge, routing, generic scoring, dedup)
 │   │   ├── formatters.ts          # Canonical Georgian & compact MCP tool formatters
+│   │   ├── hints.ts               # Conditional runtime capability hints (prescription, live branch stock)
 │   │   ├── store-registry.ts      # 27-store canonical registry & alias resolver (25 dazoge + VAKE BY SPAR + იმპექსი)
 │   │   ├── types.ts               # Unified domain output models
 │   │   └── unit-price.ts          # Standardized unit-price parser (grocery + pharmacy) & bulk-sack guard
@@ -185,7 +186,7 @@ curl -i -X POST "https://<your-project>.vercel.app/mcp" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-> **Note:** After server upgrades that rename the server (`Gamige`), update the icon, or add new tools (like `list_stores`), existing MCP clients may need a **Reconnect / Refresh** (or app restart) to clear their cached `tools/list` and `serverInfo`. Existing tokens continue to work without re-authenticating.
+> **Note:** Adding new data sources, store chains, sectors, or runtime `hints` takes effect immediately upon deploy without a client **Reconnect / Refresh**. Existing MCP clients only need a refresh (or app restart) when renaming `serverInfo`, updating icons, or adding new tools/input parameters. Existing tokens continue to work without re-authenticating.
 
 ## Deploying to Vercel
 

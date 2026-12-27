@@ -3746,4 +3746,144 @@ describe("Impex integration", () => {
     const legacyCmp = await legacyAgg.compareProductPrices("impex:123");
     expect(legacyCmp.product.pharmacyMeta).toEqual({ generic: "Ibuprofen" });
   });
+
+  it("normalizes storeType aliases in searchProducts and emits conditional capability hints", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input));
+      const q = url.searchParams.get("q") ?? "";
+      if (q === "რძე") {
+        return jsonResp({
+          results: [
+            { id: "m1", name: "რძე 1ლ", prices: { Carrefour: 4.5 }, storeType: "grocery" },
+            { id: "m2", name: "რძე 2ლ", prices: { SPAR: 8.2 }, storeType: "grocery" },
+            { id: "m3", name: "რძე 500მლ", prices: { Goodwill: 2.8 }, storeType: "grocery" },
+          ],
+          total: 3,
+          page: 1,
+          limit: 100,
+        });
+      }
+      return jsonResp({
+        results: [
+          { id: "p1", name: `${q} წამალი 1`, prices: { Aversi: 9.0 }, storeType: "pharmacy" },
+          { id: "p2", name: `${q} წამალი 2`, prices: { PSP: 10.0 }, storeType: "pharmacy" },
+          { id: "p3", name: `${q} წამალი 3`, prices: { GPC: 11.0 }, storeType: "pharmacy" },
+        ],
+        total: 3,
+        page: 1,
+        limit: 100,
+      });
+    });
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "", page: 1, hasMore: false, items: [] }),
+    );
+    const impexFetch = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/Products/Get/100")) {
+        return jsonResp({
+          productId: 100,
+          name: "OTC Drug 200mg.N20",
+          price: 5.5,
+          discountedPrice: 5.5,
+          inStock: true,
+          productAttributes: [
+            { attributeId: 30, value: "III ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+          ],
+        });
+      }
+      if (url.includes("/Products/Get/200")) {
+        return jsonResp({
+          productId: 200,
+          name: "Rx Drug 300mg.N28",
+          price: 14.0,
+          discountedPrice: 14.0,
+          inStock: true,
+          productAttributes: [
+            { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+          ],
+        });
+      }
+      if (String(init?.body ?? "").includes("otc-only")) {
+        return jsonResp({
+          products: [
+            {
+              productId: 100,
+              name: "otc-only 200mg.N20",
+              price: 5.5,
+              discountedPrice: 5.5,
+              inStock: true,
+              productAttributes: [
+                { attributeId: 30, value: "III ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+              ],
+            },
+          ],
+          totalCount: 1,
+          pageNumber: 1,
+          pageSize: 60,
+          totalPages: 1,
+        });
+      }
+      return jsonResp({
+        products: [
+          {
+            productId: 200,
+            name: "rx-drug 300mg.N28",
+            price: 14.0,
+            discountedPrice: 14.0,
+            inStock: true,
+            productAttributes: [
+              { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+            ],
+          },
+          {
+            productId: 201,
+            name: "rx-drug extra 150mg.N28",
+            price: 11.0,
+            discountedPrice: 11.0,
+            inStock: true,
+            productAttributes: [
+              { attributeId: 30, value: "II ჯგუფი", attribute: { name: "გაცემის ფორმა" } },
+            ],
+          },
+        ],
+        totalCount: 2,
+        pageNumber: 1,
+        pageSize: 60,
+        totalPages: 1,
+      });
+    });
+
+    const agg = createThreeSourceAggregator(gamigeFetch, dazogeFetch, impexFetch);
+
+    // 1. Groceries alias -> normalized to grocery, impex skipped, zero hints
+    const groceryRes = await agg.searchProducts({ q: "რძე", storeType: "Groceries" });
+    expect(groceryRes.filters.storeType).toBe("grocery");
+    expect(groceryRes.sourceStatus.impex).toBe("skipped");
+    expect(groceryRes.hints).toEqual([]);
+
+    // 2. Pharmacies alias -> normalized to pharmacy, eager Impex, OTC emits live stock hint only
+    const otcRes = await agg.searchProducts({ q: "otc-only", storeType: "Pharmacies" });
+    expect(otcRes.filters.storeType).toBe("pharmacy");
+    expect(otcRes.sourceStatus.impex).toBe("ok");
+    expect(otcRes.hints).toHaveLength(1);
+    expect(otcRes.hints[0]).toContain("Live branch stock:");
+    expect(otcRes.hints[0]).toContain("impex:<id>");
+    expect(otcRes.hints.some((h) => h.includes("Prescription notice:"))).toBe(false);
+
+    // 3. Multiple Rx items -> emits prescription + live stock hint once each at response level
+    const rxRes = await agg.searchProducts({ q: "rx-drug", storeType: "pharmacy" });
+    expect(rxRes.hints).toHaveLength(2);
+    expect(rxRes.hints.filter((h) => h.includes("Prescription notice:"))).toHaveLength(1);
+    expect(rxRes.hints.filter((h) => h.includes("Live branch stock:"))).toHaveLength(1);
+
+    // 4. compareProductPrices: OTC -> live stock hint only; Rx -> both hints
+    const otcCmp = await agg.compareProductPrices("impex:100");
+    expect(otcCmp.hints).toHaveLength(1);
+    expect(otcCmp.hints?.[0]).toContain("product_id='impex:100'");
+
+    const rxCmp = await agg.compareProductPrices("impex:200");
+    expect(rxCmp.hints).toHaveLength(2);
+    expect(rxCmp.hints?.some((h) => h.includes("Prescription notice:"))).toBe(true);
+    expect(rxCmp.hints?.some((h) => h.includes("product_id='impex:200'"))).toBe(true);
+  });
 });

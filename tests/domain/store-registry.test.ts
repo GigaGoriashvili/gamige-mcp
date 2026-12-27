@@ -3,8 +3,12 @@ import { DAZOGE_SLUG_SET } from "../../src/client/dazoge-slugs.js";
 import {
   canonicalizeStoreName,
   findStoreDefinition,
+  getAvailableDataSources,
+  getAvailableStoreSectors,
   isImpexSectorSupported,
   listStores,
+  normalizeSectorFilter,
+  normalizeSourceFilter,
   resolveStoreQuery,
   STORE_REGISTRY,
 } from "../../src/domain/store-registry.js";
@@ -19,6 +23,13 @@ describe("store-registry", () => {
     expect(listStores({ source: "gamige" }).count).toBe(14);
     expect(listStores({ source: "impex" }).count).toBe(1);
     expect(DAZOGE_SLUG_SET.size).toBe(25);
+
+    const all = listStores();
+    expect(all.availableSectors).toEqual(["grocery", "pharmacy", "alcohol"]);
+    expect(all.availableSources).toEqual(["gamige", "dazoge", "impex"]);
+    expect(getAvailableStoreSectors()).toEqual(["grocery", "pharmacy", "alcohol"]);
+    expect(getAvailableDataSources()).toEqual(["gamige", "dazoge", "impex"]);
+    expect(all.hints).toBeUndefined();
   });
 
   it("canonicalizes Georgian, English, and slug variants to Georgian names", () => {
@@ -79,5 +90,65 @@ describe("store-registry", () => {
     expect(isImpexSectorSupported("pharmacy")).toBe(true);
     expect(isImpexSectorSupported("grocery")).toBe(false);
     expect(isImpexSectorSupported(undefined)).toBe(false);
+  });
+
+  it("normalizes sector and source aliases and emits hints only for unenumerated or unknown filters", () => {
+    expect(normalizeSectorFilter("Pharmacies")).toBe("pharmacy");
+    expect(normalizeSectorFilter("  Groceries ")).toBe("grocery");
+    expect(normalizeSectorFilter("Supermarkets")).toBe("grocery");
+    expect(normalizeSectorFilter("drugstore")).toBe("pharmacy");
+    expect(normalizeSectorFilter("liquor")).toBe("alcohol");
+    expect(normalizeSectorFilter("drinks")).toBe("drinks");
+    expect(normalizeSectorFilter("   ")).toBeNull();
+
+    expect(normalizeSourceFilter("https://www.myimpex.ge/products")).toBe("impex");
+    expect(normalizeSourceFilter("gamige.com")).toBe("gamige");
+    expect(normalizeSourceFilter("dazoge.info")).toBe("dazoge");
+    expect(normalizeSourceFilter("იმპექსი")).toBe("impex");
+    expect(normalizeSourceFilter("   ")).toBeNull();
+
+    const pharmacyAlias = listStores({ sector: "Pharmacies" });
+    expect(pharmacyAlias.filters.sector).toBe("pharmacy");
+    expect(pharmacyAlias.count).toBe(5);
+    expect(pharmacyAlias.hints).toBeUndefined();
+
+    const groceryAlias = listStores({ sector: "Groceries", source: "gamige.com" });
+    expect(groceryAlias.filters).toEqual({ sector: "grocery", source: "gamige" });
+    expect(groceryAlias.count).toBe(10);
+    expect(groceryAlias.hints).toBeUndefined();
+
+    const dazogeAlias = listStores({ source: "dazoge.info" });
+    expect(dazogeAlias.filters.source).toBe("dazoge");
+    expect(dazogeAlias.count).toBe(25);
+
+    const impexAlias = listStores({ source: "myimpex.ge" });
+    expect(impexAlias.filters.source).toBe("impex");
+    expect(impexAlias.count).toBe(1);
+
+    const emptyWhitespace = listStores({ sector: "  ", source: "" });
+    expect(emptyWhitespace.count).toBe(27);
+    expect(emptyWhitespace.hints).toBeUndefined();
+
+    const electronics = listStores({ sector: "electronics" });
+    expect(electronics.count).toBe(0);
+    expect(electronics.hints).toEqual([
+      "Sector 'electronics' is covered via search_products(store_type: 'electronics') without an enumerated chain registry.",
+    ]);
+
+    const unknownSector = listStores({ sector: "spaceships" });
+    expect(unknownSector.count).toBe(0);
+    expect(unknownSector.hints?.[0]).toContain("Unknown sector 'spaceships'");
+    expect(unknownSector.hints?.[0]).toContain("grocery, pharmacy, alcohol");
+
+    const unknownSource = listStores({ source: "unknown" });
+    expect(unknownSource.count).toBe(0);
+    expect(unknownSource.hints).toEqual([
+      "Unknown source 'unknown'. Available sources: gamige, dazoge, impex.",
+    ]);
+
+    // Valid sector + valid source with empty intersection -> no hints
+    const emptyValid = listStores({ sector: "grocery", source: "impex" });
+    expect(emptyValid.count).toBe(0);
+    expect(emptyValid.hints).toBeUndefined();
   });
 });

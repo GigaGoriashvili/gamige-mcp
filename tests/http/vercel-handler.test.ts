@@ -110,16 +110,22 @@ describe("Vercel /api/mcp stateless handler", () => {
         instructions?: string;
         serverInfo: {
           name: string;
+          description?: string;
           icons?: Array<{ src: string; mimeType?: string }>;
         };
       };
     };
     expect(initJson.result.serverInfo.name).toBe("Gamige");
+    expect(initJson.result.serverInfo.description).toBeTruthy();
+    expect(initJson.result.serverInfo.description).not.toMatch(/gamige\.com|dazoge\.info|myimpex\.ge/i);
+    expect(initJson.result.instructions).toContain("Dynamic guidance:");
+    expect(initJson.result.instructions).toContain("hints");
     expect(initJson.result.instructions).toContain("Adapt the format");
     expect(initJson.result.instructions).toContain("unitPrice");
     expect(initJson.result.instructions).toContain("Beyond catalog:");
     expect(initJson.result.instructions).toContain("offer a web search");
     expect(initJson.result.instructions).not.toContain("Markdown table");
+    expect(initJson.result.instructions).not.toMatch(/gamige\.com|dazoge\.info|myimpex\.ge/i);
     const icons = initJson.result.serverInfo.icons ?? [];
     expect(icons.length).toBeGreaterThanOrEqual(4);
     expect(icons[0]).toMatchObject({

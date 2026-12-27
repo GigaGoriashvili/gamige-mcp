@@ -383,6 +383,9 @@ export function formatCompactCompareResult(
   if (result.warnings && result.warnings.length > 0) {
     compact.warnings = result.warnings;
   }
+  if (result.hints && result.hints.length > 0) {
+    compact.hints = result.hints;
+  }
   return compact;
 }
 
@@ -416,8 +419,11 @@ export function formatCompactBarcodeResult(
     result.comparison !== null &&
     result.comparison.product.sources.length >= product.sources.length;
 
+  let comparisonHints: string[] | undefined;
+
   if (useComparison && result.comparison) {
     const compactCmp = formatCompactCompareResult(result.comparison);
+    comparisonHints = compactCmp.hints;
     const mergedProduct: CompactCompareProduct = {
       ...compactCmp.product,
       ...(compactCmp.product.size === undefined && product.size
@@ -505,8 +511,19 @@ export function formatCompactBarcodeResult(
   if (result.warnings.length > 0) {
     base.warnings = result.warnings;
   }
-  if (result.hints && result.hints.length > 0) {
-    base.hints = result.hints;
+  const mergedHints = new Set<string>();
+  if (result.hints) {
+    for (const hint of result.hints) {
+      if (hint) mergedHints.add(hint);
+    }
+  }
+  if (comparisonHints) {
+    for (const hint of comparisonHints) {
+      if (hint) mergedHints.add(hint);
+    }
+  }
+  if (mergedHints.size > 0) {
+    base.hints = [...mergedHints];
   }
 
   return base;

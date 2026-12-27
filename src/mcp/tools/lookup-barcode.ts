@@ -18,7 +18,7 @@ export function registerLookupBarcodeTool(
     {
       title: "Lookup Product by Barcode",
       description:
-        "Look up a product by its EAN/UPC barcode across both gamige.com and dazoge.info and merge cross-store prices (with canonical Georgian store names, pre-computed standardized `unitPrice`, and direct store links when available). Both gamige.com and dazoge.info are equally reliable sources — do NOT add generic in-store verification disclaimers or blame dazoge.info. Mention verifying in-store ONLY when `priceConflicts` is non-empty, noting neutrally that sources report differing active prices for that store. Optionally includes nutrition facts, ingredients, and health scores (nutrition analysis comes from gamige.com only).",
+        "Look up a product by its EAN/UPC barcode across barcode-enabled sources and merge cross-store prices (with canonical Georgian store names, standardized `unitPrice`, and direct store links when available). Optionally includes nutrition facts, ingredients, and health scores (when supported). Follow any returned `hints` and check `sourceStatus`. All aggregated sources are equally reliable — mention verifying in-store ONLY when `priceConflicts` is non-empty, noting neutrally that sources report differing active prices for that store.",
       inputSchema: {
         barcode: z
           .string()
@@ -29,7 +29,7 @@ export function registerLookupBarcodeTool(
           .boolean()
           .default(false)
           .describe(
-            "If true, also fetches nutrition facts, ingredients, and health scores (sourced from gamige.com only).",
+            "If true, also fetches nutrition facts, ingredients, and health scores when available.",
           ),
         lang: LANG_SCHEMA.optional(),
       },

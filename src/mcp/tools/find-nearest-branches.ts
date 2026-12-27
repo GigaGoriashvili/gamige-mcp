@@ -14,7 +14,6 @@ import {
   errorResult,
   formatToolError,
   GAMIGE_ONLY_COVERAGE_NOTE,
-  GAMIGE_ONLY_TOOL_DISCLAIMER,
   jsonResult,
   READ_ONLY_ANNOTATIONS,
 } from "./helpers.js";
@@ -42,9 +41,7 @@ export function registerFindNearestBranchesTool(
   options: { now?: () => number } = {},
 ): void {
   const description =
-    impexClient !== null
-      ? "Find nearest store branches, pharmacies, fuel stations, or restaurants in Georgia by GPS coordinates (lat, lng), sorted by distance. Aggregates gamige.com and myimpex.ge ('იმპექსი' pharmacy branches across Georgia with officeHours, phone, and live isOpenNow status). Accepts Georgian or English chain names (e.g. 'ორი ნაბიჯი', 'კარფური', 'SPAR', 'PSP', 'იმპექსი', 'Impex', 'Wissol'). Pass `product_id` (e.g. 'impex:444966') to find the nearest Impex pharmacy branches that currently have that medicine in stock. Coverage note: `fuel`/`restaurant` locations and non-Impex chains come from gamige.com; dazoge.info-only chains without gamige.com branch listings are not included."
-      : `Find nearest store branches, fuel stations, or restaurants in Georgia by GPS coordinates (lat, lng), sorted by distance. Accepts Georgian or English chain names (e.g. 'ორი ნაბიჯი', 'კარფური', 'SPAR', 'PSP', 'Wissol').${GAMIGE_ONLY_TOOL_DISCLAIMER}`;
+    "Find nearest store branches, pharmacies, fuel stations, or restaurants in Georgia by GPS coordinates (lat, lng), sorted by distance. Accepts Georgian or English chain names (e.g. 'ორი ნაბიჯი', 'კარფური', 'SPAR', 'PSP', 'იმპექსი', 'Impex', 'Wissol'). Branches may include officeHours, phone, and live isOpenNow status when supported. When a product ID supports live branch stock (indicated in tool hints), pass `product_id` to return only branches currently in stock. Check `sourceStatus` and `coverageNote` in the response for exact source coverage.";
 
   server.registerTool(
     "find_nearest_branches",
@@ -80,7 +77,7 @@ export function registerFindNearestBranchesTool(
           .trim()
           .optional()
           .describe(
-            "Optional Impex product ID (e.g. 'impex:444966', or a numeric ID when store='იმპექსი') to return only Impex pharmacy branches where the product is currently in stock.",
+            "Optional product ID for sources that support live per-branch stock lookup (indicated in search/compare `hints`, e.g. 'impex:444966'). Returns only branches where the product is currently in stock.",
           ),
         limit: z
           .number()
