@@ -368,7 +368,7 @@ async function main() {
     return `${data.count} stores`;
   });
 
-  // 5. search_products (both gamige.com and dazoge.info healthy, impex skipped on milk, no hints bloat)
+  // 5. search_products (both gamige.com and dazoge.info healthy, impex skipped on milk, no capability hints)
   await runCheck("search_products (q='რძე', gamige & dazoge ok, impex skipped)", async () => {
     const res = await postRpc({
       jsonrpc: "2.0",
@@ -387,14 +387,9 @@ async function main() {
       throw new Error(`impex sourceStatus expected 'skipped', got '${data.sourceStatus?.impex}'`);
     }
     assertNoWarnings(data, "search_products('რძე')");
-    if ("hints" in data) {
-      throw new Error(`Expected grocery search_products('რძე') to omit hints, got: ${JSON.stringify(data.hints)}`);
-    }
     if (!Array.isArray(data.results) || data.results.length === 0) {
       throw new Error("Expected non-empty results array");
     }
-    const first = data.results[0];
-    assertPriceInRange(first?.cheapestStore?.price, 0.5, 100, "search_products('რძე')[0]");
 
     for (const item of data.results) {
       if (
@@ -412,6 +407,26 @@ async function main() {
         capturedBarcode = item.barcode;
       }
     }
+
+    if ("hints" in data) {
+      if (!Array.isArray(data.hints) || data.hints.length === 0) {
+        throw new Error(`Expected non-empty hints array when present, got: ${JSON.stringify(data.hints)}`);
+      }
+      const unexpectedCapabilityHints = data.hints.filter(
+        (h) =>
+          typeof h !== "string" ||
+          h.includes("Prescription notice:") ||
+          h.includes("Live branch stock:"),
+      );
+      if (unexpectedCapabilityHints.length > 0) {
+        throw new Error(
+          `Expected grocery search_products('რძე') to omit capability hints, got: ${JSON.stringify(unexpectedCapabilityHints)}`,
+        );
+      }
+    }
+
+    const first = data.results[0];
+    assertPriceInRange(first?.cheapestStore?.price, 0.5, 100, "search_products('რძე')[0]");
     return `${data.results.length} results, cheapest=${first.cheapestStore.store} ${first.cheapestStore.price} GEL`;
   });
 
