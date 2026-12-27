@@ -274,8 +274,8 @@ async function main() {
     return "HTTP 401";
   });
 
-  // 2. Initialize (serverInfo name + icon)
-  await runCheck("initialize (serverInfo name & icon)", async () => {
+  // 2. Initialize (serverInfo name + icon + source-agnostic metadata)
+  await runCheck("initialize (serverInfo name, icon & source-agnostic metadata)", async () => {
     const res = await postRpc({
       jsonrpc: "2.0",
       id: nextId(),
@@ -296,25 +296,45 @@ async function main() {
     if (!Array.isArray(info?.icons) || info.icons.length === 0) {
       throw new Error("Expected non-empty serverInfo.icons array");
     }
+    const domainRe = /gamige\.com|dazoge\.info|myimpex\.ge/i;
+    if (domainRe.test(info?.description || "")) {
+      throw new Error(`serverInfo.description leaks upstream domain: '${info.description}'`);
+    }
+    const instructions = res.json?.result?.instructions || "";
+    if (domainRe.test(instructions)) {
+      throw new Error("initialize instructions leak hardcoded upstream domain");
+    }
     return `name=${info.name}, icons=${info.icons.length}`;
   });
 
-  // 3. tools/list (all 10 tools)
-  await runCheck("tools/list (all 10 tools registered)", async () => {
+  // 3. tools/list (all 10 tools, source-agnostic descriptions, enum-free list_stores)
+  await runCheck("tools/list (10 tools, source-agnostic & enum-free list_stores)", async () => {
     const res = await postRpc({ jsonrpc: "2.0", id: nextId(), method: "tools/list" });
     if (res.status !== 200) {
       throw new Error(`Expected HTTP 200, got HTTP ${res.status}`);
     }
-    const names = (res.json?.result?.tools ?? []).map((t) => t.name);
+    const tools = res.json?.result?.tools ?? [];
+    const names = tools.map((t) => t.name);
     const missing = EXPECTED_TOOLS.filter((name) => !names.includes(name));
     if (missing.length > 0) {
       throw new Error(`Missing tools: ${missing.join(", ")}`);
     }
+    const domainRe = /gamige\.com|dazoge\.info|myimpex\.ge/i;
+    for (const tool of tools) {
+      if (domainRe.test(tool.description || "")) {
+        throw new Error(`Tool '${tool.name}' description leaks hardcoded upstream domain`);
+      }
+    }
+    const listStoresTool = tools.find((t) => t.name === "list_stores");
+    const lsProps = listStoresTool?.inputSchema?.properties ?? {};
+    if (lsProps.sector?.enum !== undefined || lsProps.source?.enum !== undefined) {
+      throw new Error("Expected list_stores sector/source schemas to omit enum constraints");
+    }
     return `${names.length} tools`;
   });
 
-  // 4. list_stores (27 stores, Georgian canonical names including იმპექსი)
-  await runCheck("list_stores (27 stores)", async () => {
+  // 4. list_stores (27 stores, Georgian canonical names including იმპექსი, dynamic discovery arrays)
+  await runCheck("list_stores (27 stores & dynamic discovery)", async () => {
     const res = await postRpc({
       jsonrpc: "2.0",
       id: nextId(),
@@ -333,10 +353,22 @@ async function main() {
     if (!hasImpex) {
       throw new Error("Expected canonical Georgian store name 'იმპექსი'");
     }
+    const sectors = Array.isArray(data.availableSectors) ? data.availableSectors : [];
+    for (const reqSector of ["grocery", "pharmacy", "alcohol"]) {
+      if (!sectors.includes(reqSector)) {
+        throw new Error(`Expected availableSectors to include '${reqSector}'`);
+      }
+    }
+    const sources = Array.isArray(data.availableSources) ? data.availableSources : [];
+    for (const reqSource of ["gamige", "dazoge", "impex"]) {
+      if (!sources.includes(reqSource)) {
+        throw new Error(`Expected availableSources to include '${reqSource}'`);
+      }
+    }
     return `${data.count} stores`;
   });
 
-  // 5. search_products (both gamige.com and dazoge.info healthy, impex skipped on milk)
+  // 5. search_products (both gamige.com and dazoge.info healthy, impex skipped on milk, no hints bloat)
   await runCheck("search_products (q='რძე', gamige & dazoge ok, impex skipped)", async () => {
     const res = await postRpc({
       jsonrpc: "2.0",
@@ -355,6 +387,9 @@ async function main() {
       throw new Error(`impex sourceStatus expected 'skipped', got '${data.sourceStatus?.impex}'`);
     }
     assertNoWarnings(data, "search_products('რძე')");
+    if ("hints" in data) {
+      throw new Error(`Expected grocery search_products('რძე') to omit hints, got: ${JSON.stringify(data.hints)}`);
+    }
     if (!Array.isArray(data.results) || data.results.length === 0) {
       throw new Error("Expected non-empty results array");
     }
@@ -380,7 +415,7 @@ async function main() {
     return `${data.results.length} results, cheapest=${first.cheapestStore.store} ${first.cheapestStore.price} GEL`;
   });
 
-  // 5b. search_products pharmacy (all 3 sources healthy, cheapestByStore includes იმპექსი)
+  // 5b. search_products pharmacy (all 3 sources healthy, cheapestByStore includes იმპექსი, dynamic stock hint)
   await runCheck("search_products (pharmacy q='იბუპროფენი', all 3 sources ok)", async () => {
     const res = await postRpc({
       jsonrpc: "2.0",
@@ -411,6 +446,12 @@ async function main() {
     const impexEntry = cheapestByStore.find((c) => c.store === "იმპექსი");
     if (!impexEntry) {
       throw new Error("Expected cheapestByStore to include 'იმპექსი'");
+    }
+    if (
+      !Array.isArray(data.hints) ||
+      !data.hints.some((h) => h.includes("Live branch stock:"))
+    ) {
+      throw new Error("Expected pharmacy search hints to include 'Live branch stock:'");
     }
     assertPriceInRange(impexEntry.price, 0.5, 200, "impex ibuprofen");
     if (typeof impexEntry.id === "string" && impexEntry.id.startsWith("impex:")) {
@@ -578,6 +619,12 @@ async function main() {
       throw new Error("Expected pharmacyMeta.generic or pharmacyMeta.dispensingGroup on compare_product_prices(impex)");
     }
     capturedImpexInStock = firstStore.inStock === true;
+    if (
+      !Array.isArray(data.hints) ||
+      !data.hints.some((h) => h.includes(capturedImpexId))
+    ) {
+      throw new Error(`Expected compare_product_prices(${capturedImpexId}) hints to reference '${capturedImpexId}'`);
+    }
     assertPriceInRange(firstStore?.price, 0.5, 300, "compare impex store[0]");
     return `id=${capturedImpexId}, ${firstStore.price} GEL, inStock=${capturedImpexInStock}`;
   });
@@ -600,6 +647,48 @@ async function main() {
       throw new Error("Expected non-empty stores array");
     }
     return `barcode=${barcode}, ${data.stores.length} stores`;
+  });
+
+  // 8b. get_top_discounts
+  await runCheck("get_top_discounts", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: { name: "get_top_discounts", arguments: { limit: 5 } },
+    });
+    const data = parseToolPayload(res, "get_top_discounts");
+    if (data.source !== "gamige" || !data.coverageNote) {
+      throw new Error("Expected gamige source and coverageNote metadata");
+    }
+    if (!Array.isArray(data.results) || data.results.length === 0) {
+      throw new Error("Expected non-empty top discounts results array");
+    }
+    const first = data.results[0];
+    assertPriceInRange(first?.cheapestStore?.price, 0.1, 10000, "get_top_discounts[0]");
+    return `${data.results.length} discounts, first=${first.cheapestStore.price} GEL`;
+  });
+
+  // 8c. get_product_nutrition
+  await runCheck("get_product_nutrition", async () => {
+    const barcode = capturedBarcode || "4860051004237";
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: {
+        name: "get_product_nutrition",
+        arguments: { barcode, name: "რძე" },
+      },
+    });
+    const data = parseToolPayload(res, "get_product_nutrition");
+    if (data.sourcePlatform !== "gamige" || !data.coverageNote) {
+      throw new Error("Expected gamige sourcePlatform and coverageNote metadata");
+    }
+    if (typeof data.found !== "boolean") {
+      throw new Error(`Expected boolean found field, got '${typeof data.found}'`);
+    }
+    return `barcode=${barcode}, found=${data.found}`;
   });
 
   // 9. get_categories
@@ -732,6 +821,38 @@ async function main() {
       throw new Error(`Expected Impex branch with inStock=true, got store='${first?.store}' inStock=${first?.inStock}`);
     }
     return `${stockProductId}: ${data.totalInStockBranches} in-stock branches, nearest=${first.distanceKm} km`;
+  });
+
+  // 12c. find_nearest_branches (gamige.com SPAR branches, Tbilisi)
+  await runCheck("find_nearest_branches (gamige.com store='SPAR', Tbilisi)", async () => {
+    const res = await postRpc({
+      jsonrpc: "2.0",
+      id: nextId(),
+      method: "tools/call",
+      params: {
+        name: "find_nearest_branches",
+        arguments: { lat: 41.7151, lng: 44.8271, store: "SPAR", limit: 3 },
+      },
+    });
+    const data = parseToolPayload(res, "find_nearest_branches");
+    assertNoWarnings(data, "find_nearest_branches('SPAR')");
+    if (data.sourceStatus?.gamige !== "ok") {
+      throw new Error(`Expected gamige sourceStatus 'ok', got '${data.sourceStatus?.gamige}'`);
+    }
+    if (data.sourceStatus?.impex !== "skipped") {
+      throw new Error(`Expected impex sourceStatus 'skipped', got '${data.sourceStatus?.impex}'`);
+    }
+    if (!Array.isArray(data.branches) || data.branches.length === 0) {
+      throw new Error("Expected non-empty SPAR branches array from gamige.com");
+    }
+    const first = data.branches[0];
+    if (first?.store !== "სპარი") {
+      throw new Error(`Expected branch store 'სპარი', got '${first?.store}'`);
+    }
+    if (typeof first?.distanceKm !== "number" || !Number.isFinite(first.distanceKm)) {
+      throw new Error(`Expected finite distanceKm, got '${first?.distanceKm}'`);
+    }
+    return `${data.branches.length} branches, nearest=${first.name} (${first.distanceKm} km)`;
   });
 
   const failed = checks.filter((c) => !c.ok).length;

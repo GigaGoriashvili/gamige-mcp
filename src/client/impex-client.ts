@@ -14,6 +14,7 @@ import {
   ImpexRateLimitError,
   ImpexTimeoutError,
   ImpexUnexpectedResponseError,
+  isContractBreakUpstreamError,
   isTransientUpstreamError,
   UpstreamApiError,
 } from "./errors.js";
@@ -195,8 +196,15 @@ export class ImpexApiClient {
     }
   }
 
-  private async recordFailure(path: string, error: unknown): Promise<void> {
-    if (!isTransientUpstreamError(error)) {
+  private async recordFailure(
+    path: string,
+    error: unknown,
+    options: { allowNotFound?: boolean } = {},
+  ): Promise<void> {
+    if (
+      !isTransientUpstreamError(error) &&
+      !isContractBreakUpstreamError(error, options)
+    ) {
       return;
     }
     this.consecutiveFailures += 1;
@@ -246,7 +254,7 @@ export class ImpexApiClient {
         severity: "critical",
         source: "impex",
         title: "myimpex.ge circuit breaker opened",
-        message: `Opened circuit breaker for ${Math.ceil(this.circuitBreakerOpenMs / 1000)}s after ${effectiveFailures} consecutive transient failures (last path: ${path}).`,
+        message: `Opened circuit breaker for ${Math.ceil(this.circuitBreakerOpenMs / 1000)}s after ${effectiveFailures} consecutive upstream failures (last path: ${path}).`,
         details: {
           path,
           consecutiveFailures: effectiveFailures,
@@ -257,14 +265,15 @@ export class ImpexApiClient {
     }
   }
 
-  private reportUpstreamError(path: string, error: unknown): void {
+  private reportUpstreamError(
+    path: string,
+    error: unknown,
+    options: { allowNotFound?: boolean } = {},
+  ): void {
     if (!this.alertService) {
       return;
     }
     if (error instanceof ImpexCircuitOpenError) {
-      return;
-    }
-    if (error instanceof ImpexApiError && error.status === 404) {
       return;
     }
     if (error instanceof ImpexUnexpectedResponseError) {
@@ -278,6 +287,21 @@ export class ImpexApiClient {
           path,
           status: error.status,
           contentType: error.contentType,
+          snippet: error.bodySnippet,
+        },
+      });
+      return;
+    }
+    if (isContractBreakUpstreamError(error, options)) {
+      this.alertService.notify({
+        dedupeKey: `impex:contract_error:${path}:${error.status}`,
+        severity: "critical",
+        source: "impex",
+        title: `myimpex.ge contract/auth error HTTP ${error.status} (${path})`,
+        message: error.message,
+        details: {
+          path,
+          status: error.status,
           snippet: error.bodySnippet,
         },
       });
@@ -584,8 +608,12 @@ export class ImpexApiClient {
         );
         return null;
       }
-      await this.recordFailure("/Products/Get/{id}", error);
-      this.reportUpstreamError("/Products/Get/{id}", error);
+      await this.recordFailure("/Products/Get/{id}", error, {
+        allowNotFound: true,
+      });
+      this.reportUpstreamError("/Products/Get/{id}", error, {
+        allowNotFound: true,
+      });
       if (isTransientUpstreamError(error) && this.cache.getStale) {
         const stale = await this.cache.getStale<CachedProductEntry>(cacheKey);
         if (stale !== undefined) {
@@ -720,8 +748,12 @@ export class ImpexApiClient {
         await this.cache.set(cacheKey, [], this.ttls.stockBranchesEmpty);
         return [];
       }
-      await this.recordFailure(templatePath, error);
-      this.reportUpstreamError(templatePath, error);
+      await this.recordFailure(templatePath, error, {
+        allowNotFound: true,
+      });
+      this.reportUpstreamError(templatePath, error, {
+        allowNotFound: true,
+      });
       if (isTransientUpstreamError(error) && this.cache.getStale) {
         const stale = await this.cache.getStale<ImpexBranchDto[]>(cacheKey);
         if (stale !== undefined) {

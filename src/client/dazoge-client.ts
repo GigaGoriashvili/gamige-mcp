@@ -12,6 +12,7 @@ import {
   DazogeRateLimitError,
   DazogeTimeoutError,
   DazogeUnexpectedResponseError,
+  isContractBreakUpstreamError,
   isTransientUpstreamError,
 } from "./errors.js";
 import type {
@@ -92,11 +93,12 @@ export class DazogeApiClient {
     );
   }
 
-  private reportUpstreamError(path: string, error: unknown): void {
+  private reportUpstreamError(
+    path: string,
+    error: unknown,
+    options: { allowNotFound?: boolean } = {},
+  ): void {
     if (!this.alertService) {
-      return;
-    }
-    if (error instanceof DazogeApiError && error.status === 404) {
       return;
     }
     if (error instanceof DazogeUnexpectedResponseError) {
@@ -110,6 +112,21 @@ export class DazogeApiClient {
           path,
           status: error.status,
           contentType: error.contentType,
+          snippet: error.bodySnippet,
+        },
+      });
+      return;
+    }
+    if (isContractBreakUpstreamError(error, options)) {
+      this.alertService.notify({
+        dedupeKey: `dazoge:contract_error:${path}:${error.status}`,
+        severity: "critical",
+        source: "dazoge",
+        title: `dazoge.info contract/auth error HTTP ${error.status} (${path})`,
+        message: error.message,
+        details: {
+          path,
+          status: error.status,
           snippet: error.bodySnippet,
         },
       });
@@ -400,7 +417,9 @@ export class DazogeApiClient {
         );
         return null;
       }
-      this.reportUpstreamError("/api/product/{id}.json", error);
+      this.reportUpstreamError("/api/product/{id}.json", error, {
+        allowNotFound: true,
+      });
       if (isTransientUpstreamError(error) && this.cache.getStale) {
         const stale = await this.cache.getStale<CachedProductEntry>(cacheKey);
         if (stale !== undefined) {

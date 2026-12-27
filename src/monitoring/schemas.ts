@@ -110,6 +110,61 @@ export const GamigeMobileOperatorsResponseSchema = z
   })
   .passthrough();
 
+export const GamigeTopSavingsResponseSchema = z
+  .object({
+    results: z.array(
+      z
+        .object({
+          id: z.union([z.string(), z.number()]),
+          name: z.string(),
+          prices: z.record(z.string(), z.number()),
+        })
+        .passthrough(),
+    ),
+  })
+  .passthrough();
+
+export const GamigeBarcodeResponseSchema = z
+  .object({
+    product: z
+      .object({
+        id: z.union([z.string(), z.number()]),
+        name: z.string(),
+        prices: z.record(z.string(), z.number()),
+      })
+      .passthrough()
+      .nullable(),
+  })
+  .passthrough();
+
+export const GamigeBranchesResponseSchema = z
+  .object({
+    branches: z.array(
+      z
+        .object({
+          store: z.string(),
+          name: z.string(),
+          lat: z.number(),
+          lng: z.number(),
+        })
+        .passthrough(),
+    ),
+  })
+  .passthrough();
+
+export const GamigeProductUrlsResponseSchema = z
+  .object({
+    urls: z.array(
+      z
+        .object({
+          store: z.string(),
+          url: z.string(),
+        })
+        .passthrough(),
+    ),
+  })
+  .passthrough();
+
 export const ImpexProductAttributeSchema = z
   .object({
     attributeId: z.number().optional(),

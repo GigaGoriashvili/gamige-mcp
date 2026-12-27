@@ -852,4 +852,52 @@ describe("Impex Phase 2 pharma metadata and branch helpers", () => {
       ),
     ).toBe(true);
   });
+
+  it("alerts critically and trips circuit breaker on collection 401/404 while keeping resource 404 quiet", async () => {
+    const alertService = new AlertService({
+      config: {
+        resendApiKey: "re_test",
+        to: ["a@example.com"],
+        from: "Gamige Alerts <onboarding@resend.dev>",
+        cooldownSeconds: 60,
+      },
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(jsonResp({ id: "1" })),
+    });
+    const notifySpy = vi.spyOn(alertService, "notify");
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResp({ status: 404 }, 404)) // /Products/Get/111 resource 404 -> quiet
+      .mockResolvedValueOnce(jsonResp({ status: 404 }, 404)) // /Inventories/.../222 resource 404 -> quiet
+      .mockResolvedValueOnce(new Response("Unauthorized", { status: 401 })) // search 401 -> critical (1/3)
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 })) // search 404 -> critical (2/3)
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 })); // branches 404 -> critical (3/3 -> circuit open)
+
+    const client = new ImpexApiClient({
+      cache: new InMemoryCacheStore(),
+      alertService,
+      circuitBreakerFailureThreshold: 3,
+      fetchFn: fetchMock,
+    });
+
+    expect(await client.getProduct(111)).toBeNull();
+    expect(await client.getProductInStockBranches(222)).toEqual([]);
+    expect(notifySpy).not.toHaveBeenCalled();
+
+    await expect(client.search({ query: "ibuprofen" })).rejects.toBeInstanceOf(ImpexApiError);
+    await expect(client.search({ query: "paracetamol" })).rejects.toBeInstanceOf(ImpexApiError);
+    await expect(client.getAllBranches()).rejects.toBeInstanceOf(ImpexApiError);
+
+    const events = notifySpy.mock.calls.map((c) => ({
+      dedupeKey: c[0].dedupeKey,
+      severity: c[0].severity,
+    }));
+    expect(events).toEqual([
+      { dedupeKey: "impex:contract_error:/Products/GetFilteredProducts:401", severity: "critical" },
+      { dedupeKey: "impex:contract_error:/Products/GetFilteredProducts:404", severity: "critical" },
+      { dedupeKey: "impex:circuit_open", severity: "critical" },
+      { dedupeKey: "impex:contract_error:/Branches/GetAll:404", severity: "critical" },
+    ]);
+    await alertService.flush();
+  });
 });

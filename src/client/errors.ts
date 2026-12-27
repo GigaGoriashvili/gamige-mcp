@@ -106,6 +106,32 @@ export function isTransientUpstreamError(error: unknown): boolean {
   return error instanceof TypeError;
 }
 
+/**
+ * Identifies HTTP status errors that indicate an upstream contract, routing, or
+ * authentication change (400, 401, 405, 422, and 404 on fixed collection endpoints).
+ */
+export function isContractBreakUpstreamError(
+  error: unknown,
+  options: { allowNotFound?: boolean } = {},
+): error is UpstreamApiError {
+  if (
+    !(error instanceof UpstreamApiError) ||
+    error instanceof UpstreamRateLimitError ||
+    error instanceof UpstreamUnexpectedResponseError
+  ) {
+    return false;
+  }
+  if (error.status === 404) {
+    return options.allowNotFound !== true;
+  }
+  return (
+    error.status === 400 ||
+    error.status === 401 ||
+    error.status === 405 ||
+    error.status === 422
+  );
+}
+
 export class GamigeApiError extends UpstreamApiError {
   constructor(message: string, status: number, url: string, bodySnippet = "") {
     super(message, status, url, bodySnippet, "Gamige");

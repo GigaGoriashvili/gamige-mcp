@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   DazogeProductResponseSchema,
   DazogeSearchResponseSchema,
+  GamigeBarcodeResponseSchema,
+  GamigeBranchesResponseSchema,
   GamigeCategoryCountsResponseSchema,
   GamigeCompareResponseSchema,
   GamigeFuelResponseSchema,
   GamigeMobileOperatorsResponseSchema,
+  GamigeProductUrlsResponseSchema,
   GamigeSearchResponseSchema,
+  GamigeTopSavingsResponseSchema,
   hasSuspiciousDazogeFloatPrices,
   ImpexBranchesResponseSchema,
   ImpexProductDetailSchema,
@@ -192,5 +196,50 @@ describe("upstream schemas", () => {
       { branchId: 1, title: "Branch", lat: 41.7, lng: 44.8 },
     ]);
     expect(renamed.ok).toBe(false);
+  });
+
+  it("validates gamige top-savings, barcode, branches, and product-urls schemas and detects drift", () => {
+    expect(
+      validateUpstreamSchema(GamigeTopSavingsResponseSchema, {
+        results: [{ id: "1", name: "Oil", prices: { Carrefour: 12.95 }, extra: true }],
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateUpstreamSchema(GamigeTopSavingsResponseSchema, { items: [] }).ok,
+    ).toBe(false);
+
+    expect(
+      validateUpstreamSchema(GamigeBarcodeResponseSchema, { product: null }),
+    ).toEqual({ ok: true });
+    expect(
+      validateUpstreamSchema(GamigeBarcodeResponseSchema, {
+        product: { id: 101, name: "Milk", prices: { SPAR: 4.5 }, extra: 1 },
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateUpstreamSchema(GamigeBarcodeResponseSchema, { item: null }).ok,
+    ).toBe(false);
+
+    expect(
+      validateUpstreamSchema(GamigeBranchesResponseSchema, {
+        branches: [
+          { store: "SPAR", name: "SPAR Vake", lat: 41.71, lng: 44.76, extra: "ok" },
+        ],
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateUpstreamSchema(GamigeBranchesResponseSchema, {
+        branches: [{ store: "SPAR", name: "SPAR Vake", lat: "41.71", lng: 44.76 }],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      validateUpstreamSchema(GamigeProductUrlsResponseSchema, {
+        urls: [{ store: "Goodwill", url: "https://goodwill.ge/p/1", price: 10 }],
+      }),
+    ).toEqual({ ok: true });
+    expect(
+      validateUpstreamSchema(GamigeProductUrlsResponseSchema, { links: [] }).ok,
+    ).toBe(false);
   });
 });

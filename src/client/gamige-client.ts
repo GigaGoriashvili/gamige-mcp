@@ -7,11 +7,15 @@ import {
 import type { NormalizedNutritionAnalysis } from "../domain/types.js";
 import type { AlertService } from "../monitoring/alerts.js";
 import {
+  GamigeBarcodeResponseSchema,
+  GamigeBranchesResponseSchema,
   GamigeCategoryCountsResponseSchema,
   GamigeCompareResponseSchema,
   GamigeFuelResponseSchema,
   GamigeMobileOperatorsResponseSchema,
+  GamigeProductUrlsResponseSchema,
   GamigeSearchResponseSchema,
+  GamigeTopSavingsResponseSchema,
   validateUpstreamSchema,
 } from "../monitoring/schemas.js";
 import type { ZodTypeAny } from "zod";
@@ -20,6 +24,7 @@ import {
   GamigeRateLimitError,
   GamigeTimeoutError,
   GamigeUnexpectedResponseError,
+  isContractBreakUpstreamError,
   isTransientUpstreamError,
 } from "./errors.js";
 import type {
@@ -175,11 +180,12 @@ export class GamigeApiClient {
     }
   }
 
-  private reportUpstreamError(path: string, error: unknown): void {
+  private reportUpstreamError(
+    path: string,
+    error: unknown,
+    options: { allowNotFound?: boolean } = {},
+  ): void {
     if (!this.alertService) {
-      return;
-    }
-    if (error instanceof GamigeApiError && error.status === 404) {
       return;
     }
     if (error instanceof GamigeUnexpectedResponseError) {
@@ -193,6 +199,21 @@ export class GamigeApiClient {
           path,
           status: error.status,
           contentType: error.contentType,
+          snippet: error.bodySnippet,
+        },
+      });
+      return;
+    }
+    if (isContractBreakUpstreamError(error, options)) {
+      this.alertService.notify({
+        dedupeKey: `gamige:contract_error:${path}:${error.status}`,
+        severity: "critical",
+        source: "gamige",
+        title: `gamige.com contract/auth error HTTP ${error.status} (${path})`,
+        message: error.message,
+        details: {
+          path,
+          status: error.status,
           snippet: error.bodySnippet,
         },
       });
@@ -382,10 +403,17 @@ export class GamigeApiClient {
     const cacheKey = `gamige:top-savings:${lang}`;
     return this.withCache(cacheKey, this.ttls.topSavings, async () => {
       try {
-        return await this.fetchJson<GamigeTopSavingsResponse>(
+        const data = await this.fetchJson<GamigeTopSavingsResponse>(
           "/api/search/top-savings",
           query,
         );
+        this.validateAndAlert(
+          "top-savings",
+          "/api/search/top-savings",
+          GamigeTopSavingsResponseSchema,
+          data,
+        );
+        return data;
       } catch (error) {
         this.reportUpstreamError("/api/search/top-savings", error);
         throw error;
@@ -398,14 +426,23 @@ export class GamigeApiClient {
     const cacheKey = `gamige:barcode:${trimmed}`;
     return this.withCache(cacheKey, this.ttls.barcode, async () => {
       try {
-        return await this.fetchJson<GamigeBarcodeResponse>(
+        const data = await this.fetchJson<GamigeBarcodeResponse>(
           `/api/search/barcode/${encodeURIComponent(trimmed)}`,
         );
+        this.validateAndAlert(
+          "barcode",
+          "/api/search/barcode/{code}",
+          GamigeBarcodeResponseSchema,
+          data,
+        );
+        return data;
       } catch (error) {
         if (error instanceof GamigeApiError && error.status === 404) {
           return { product: null };
         }
-        this.reportUpstreamError("/api/search/barcode/{code}", error);
+        this.reportUpstreamError("/api/search/barcode/{code}", error, {
+          allowNotFound: true,
+        });
         throw error;
       }
     });
@@ -432,7 +469,9 @@ export class GamigeApiClient {
         );
         return data;
       } catch (error) {
-        this.reportUpstreamError("/api/compare/{id}", error);
+        this.reportUpstreamError("/api/compare/{id}", error, {
+          allowNotFound: true,
+        });
         throw error;
       }
     });
@@ -441,11 +480,25 @@ export class GamigeApiClient {
   async getProductUrls(id: string): Promise<GamigeProductUrlsResponse> {
     const trimmed = id.trim();
     const cacheKey = `gamige:product-urls:${trimmed}`;
-    return this.withCache(cacheKey, this.ttls.productUrls, () =>
-      this.fetchJson<GamigeProductUrlsResponse>(
-        `/api/product/${encodeURIComponent(trimmed)}/urls`,
-      ),
-    );
+    return this.withCache(cacheKey, this.ttls.productUrls, async () => {
+      try {
+        const data = await this.fetchJson<GamigeProductUrlsResponse>(
+          `/api/product/${encodeURIComponent(trimmed)}/urls`,
+        );
+        this.validateAndAlert(
+          "product-urls",
+          "/api/product/{id}/urls",
+          GamigeProductUrlsResponseSchema,
+          data,
+        );
+        return data;
+      } catch (error) {
+        this.reportUpstreamError("/api/product/{id}/urls", error, {
+          allowNotFound: true,
+        });
+        throw error;
+      }
+    });
   }
 
   /**
@@ -509,6 +562,27 @@ export class GamigeApiClient {
     try {
       const response = await this.fetchRaw(path);
       if (!response.ok) {
+        if (this.alertService) {
+          if (response.status >= 500 || response.status === 429) {
+            this.alertService.notify({
+              dedupeKey: `gamige:upstream_error:${response.status}`,
+              severity: "warning",
+              source: "gamige",
+              title: `gamige.com upstream error (${response.status})`,
+              message: `Gamige analysis API returned HTTP ${response.status} for /api/analysis/*.`,
+              details: { path: "/api/analysis/*", status: response.status },
+            });
+          } else if (response.status === 405) {
+            this.alertService.notify({
+              dedupeKey: "gamige:contract_error:/api/analysis/*:405",
+              severity: "critical",
+              source: "gamige",
+              title: "gamige.com contract/auth error HTTP 405 (/api/analysis/*)",
+              message: "Gamige analysis API returned HTTP 405 Method Not Allowed.",
+              details: { path: "/api/analysis/*", status: 405 },
+            });
+          }
+        }
         return emptyNutritionAnalysis({
           barcode: meta.barcode ?? null,
           name: meta.name ?? null,
@@ -517,6 +591,7 @@ export class GamigeApiClient {
         });
       }
 
+      const contentType = response.headers.get("content-type") ?? "";
       const text = await response.text();
       if (!text.trim()) {
         return emptyNutritionAnalysis({
@@ -527,10 +602,45 @@ export class GamigeApiClient {
         });
       }
 
+      if (contentType !== "" && !/json/i.test(contentType)) {
+        this.alertService?.notify({
+          dedupeKey: "gamige:unexpected_response:/api/analysis/*",
+          severity: "critical",
+          source: "gamige",
+          title: "gamige.com returned unexpected response (/api/analysis/*)",
+          message: `Gamige analysis API returned non-JSON response (HTTP ${response.status}, content-type: ${contentType}).`,
+          details: {
+            path: "/api/analysis/*",
+            status: response.status,
+            contentType,
+            snippet: sanitizeSnippet(text),
+          },
+        });
+        return emptyNutritionAnalysis({
+          barcode: meta.barcode ?? null,
+          name: meta.name ?? null,
+          source: meta.source,
+          reason: "Malformed analysis response",
+        });
+      }
+
       let parsed: GamigeRawAnalysisResponse;
       try {
         parsed = JSON.parse(text) as GamigeRawAnalysisResponse;
       } catch {
+        this.alertService?.notify({
+          dedupeKey: "gamige:unexpected_response:/api/analysis/*",
+          severity: "critical",
+          source: "gamige",
+          title: "gamige.com returned unexpected response (/api/analysis/*)",
+          message: `Gamige analysis API returned malformed JSON (HTTP ${response.status}).`,
+          details: {
+            path: "/api/analysis/*",
+            status: response.status,
+            contentType,
+            snippet: sanitizeSnippet(text),
+          },
+        });
         return emptyNutritionAnalysis({
           barcode: meta.barcode ?? null,
           name: meta.name ?? null,
@@ -544,7 +654,10 @@ export class GamigeApiClient {
         name: meta.name ?? null,
         source: meta.source,
       });
-    } catch {
+    } catch (error) {
+      this.reportUpstreamError("/api/analysis/*", error, {
+        allowNotFound: true,
+      });
       return emptyNutritionAnalysis({
         barcode: meta.barcode ?? null,
         name: meta.name ?? null,
@@ -579,6 +692,20 @@ export class GamigeApiClient {
         if (attempt < this.fuelWarmupMaxRetries) {
           await this.sleepFn(this.fuelWarmupRetryDelayMs);
         }
+      }
+
+      if (lastResponse.warming_up === true) {
+        this.alertService?.notify({
+          dedupeKey: "gamige:fuel_warming_up",
+          severity: "warning",
+          source: "gamige",
+          title: "gamige.com /api/fuel stuck warming up",
+          message: `/api/fuel remained warming_up=true after ${this.fuelWarmupMaxRetries + 1} attempts.`,
+          details: {
+            path: "/api/fuel",
+            attempts: this.fuelWarmupMaxRetries + 1,
+          },
+        });
       }
 
       return lastResponse;
@@ -641,10 +768,17 @@ export class GamigeApiClient {
 
     return this.withCache(cacheKey, this.ttls.branches, async () => {
       try {
-        return await this.fetchJson<GamigeBranchesResponse>(
+        const data = await this.fetchJson<GamigeBranchesResponse>(
           "/api/stores/branches",
           query,
         );
+        this.validateAndAlert(
+          "branches",
+          "/api/stores/branches",
+          GamigeBranchesResponseSchema,
+          data,
+        );
+        return data;
       } catch (error) {
         this.reportUpstreamError("/api/stores/branches", error);
         throw error;

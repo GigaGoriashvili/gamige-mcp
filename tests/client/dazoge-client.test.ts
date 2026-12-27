@@ -10,6 +10,7 @@ import {
   tetriToGel,
 } from "../../src/client/dazoge-types.js";
 import {
+  DazogeApiError,
   DazogeRateLimitError,
   DazogeUnexpectedResponseError,
 } from "../../src/client/errors.js";
@@ -422,5 +423,49 @@ describe("DazogeApiClient", () => {
     expect(r4.items).toEqual([]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(sleepCalls).toHaveLength(0);
+  });
+
+  it("alerts critically on search 404/401 and product 401 while keeping product 404 quiet", async () => {
+    const alertService = new AlertService({
+      config: {
+        resendApiKey: "re_test",
+        to: ["a@example.com"],
+        from: "Gamige Alerts <onboarding@resend.dev>",
+        cooldownSeconds: 60,
+      },
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(jsonResp({ id: "1" })),
+    });
+    const notifySpy = vi.spyOn(alertService, "notify");
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 })) // product 404 -> quiet
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 })) // search 404 -> critical
+      .mockResolvedValueOnce(new Response("Unauthorized", { status: 401 })) // search 401 -> critical
+      .mockResolvedValueOnce(new Response("Unauthorized", { status: 401 })); // product 401 -> critical
+
+    const client = new DazogeApiClient({
+      cache: new InMemoryCacheStore(),
+      alertService,
+      fetchFn: fetchMock,
+    });
+
+    expect(await client.getProduct("missing-item")).toBeNull();
+    expect(notifySpy).not.toHaveBeenCalled();
+
+    await expect(client.search({ q: "milk" })).rejects.toBeInstanceOf(DazogeApiError);
+    await expect(client.search({ q: "bread" })).rejects.toBeInstanceOf(DazogeApiError);
+    await expect(client.getProduct("gated-item")).rejects.toBeInstanceOf(DazogeApiError);
+
+    const events = notifySpy.mock.calls.map((c) => ({
+      dedupeKey: c[0].dedupeKey,
+      severity: c[0].severity,
+    }));
+    expect(events).toEqual([
+      { dedupeKey: "dazoge:contract_error:/api/search.json:404", severity: "critical" },
+      { dedupeKey: "dazoge:contract_error:/api/search.json:401", severity: "critical" },
+      { dedupeKey: "dazoge:contract_error:/api/product/{id}.json:401", severity: "critical" },
+    ]);
+    await alertService.flush();
   });
 });

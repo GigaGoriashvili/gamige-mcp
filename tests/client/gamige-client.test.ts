@@ -422,4 +422,120 @@ describe("GamigeApiClient", () => {
 
     await alertService.flush();
   });
+
+  it("alerts on schema drift for top-savings, barcode, branches, and product-urls", async () => {
+    const alertService = new AlertService({
+      config: {
+        resendApiKey: "re_test",
+        to: ["a@example.com"],
+        from: "Gamige Alerts <onboarding@resend.dev>",
+        cooldownSeconds: 60,
+      },
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ id: "1" })),
+    });
+    const notifySpy = vi.spyOn(alertService, "notify");
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ items: [] })) // top-savings drift
+      .mockResolvedValueOnce(jsonResponse({ item: null })) // barcode drift
+      .mockResolvedValueOnce(jsonResponse({ locations: [] })) // branches drift
+      .mockResolvedValueOnce(jsonResponse({ links: [] })); // product-urls drift
+
+    const client = new GamigeApiClient({
+      cache: new InMemoryCacheStore(),
+      alertService,
+      fetchFn: fetchMock,
+    });
+
+    await client.getTopSavings("ka");
+    await client.lookupBarcode("1234567890123");
+    await client.getStoreBranches({ lat: 41.71, lng: 44.82 });
+    expect(await client.getProductUrlsSafe("7541")).toEqual([]);
+
+    const keys = notifySpy.mock.calls.map((c) => c[0].dedupeKey);
+    expect(keys).toEqual([
+      "gamige:schema_drift:top-savings",
+      "gamige:schema_drift:barcode",
+      "gamige:schema_drift:branches",
+      "gamige:schema_drift:product-urls",
+    ]);
+    await alertService.flush();
+  });
+
+  it("alerts critically on collection 404/401/405 while keeping resource 404 quiet, and covers analysis & fuel warmup alerts", async () => {
+    const alertService = new AlertService({
+      config: {
+        resendApiKey: "re_test",
+        to: ["a@example.com"],
+        from: "Gamige Alerts <onboarding@resend.dev>",
+        cooldownSeconds: 60,
+      },
+      fetchFn: vi.fn<typeof fetch>().mockResolvedValue(jsonResponse({ id: "1" })),
+    });
+    const notifySpy = vi.spyOn(alertService, "notify");
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 })) // /api/search collection 404 -> critical
+      .mockResolvedValueOnce(new Response("Unauthorized", { status: 401 })) // /api/fuel 401 -> critical
+      .mockResolvedValueOnce(new Response("Method Not Allowed", { status: 405 })) // /api/mobile-operators 405 -> critical
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 })) // /api/compare/{id} resource 404 -> quiet
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 })) // /api/product/{id}/urls resource 404 -> quiet
+      .mockResolvedValueOnce(new Response("Unauthorized", { status: 401 })) // /api/analysis/* 401 -> quiet
+      .mockResolvedValueOnce(new Response("Forbidden", { status: 403 })) // /api/analysis/* 403 -> quiet
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 })) // /api/analysis/* 404 -> quiet
+      .mockResolvedValueOnce(new Response("Server Error", { status: 500 })) // /api/analysis/* 500 -> warning
+      .mockResolvedValueOnce(new Response("Method Not Allowed", { status: 405 })) // /api/analysis/* 405 -> critical
+      .mockResolvedValueOnce(new Response("<html>waf</html>", { status: 200, headers: { "content-type": "text/html" } })) // /api/analysis/* non-JSON -> critical
+      .mockResolvedValueOnce(new Response("{bad json", { status: 200, headers: { "content-type": "application/json" } })) // /api/analysis/* malformed -> critical
+      .mockResolvedValueOnce(jsonResponse({ warming_up: true, prices: [] })) // fuel attempt 1
+      .mockResolvedValueOnce(jsonResponse({ warming_up: true, prices: [] })); // fuel attempt 2 -> warning
+
+    const client = new GamigeApiClient({
+      cache: new InMemoryCacheStore(),
+      alertService,
+      fetchFn: fetchMock,
+      sleepFn: async () => {},
+      fuelWarmupMaxRetries: 1,
+      fuelWarmupRetryDelayMs: 0,
+    });
+
+    await expect(client.search({ q: "milk" })).rejects.toBeInstanceOf(GamigeApiError);
+    await expect(client.getFuelPrices()).rejects.toBeInstanceOf(GamigeApiError);
+    await expect(client.getMobileOperators()).rejects.toBeInstanceOf(GamigeApiError);
+
+    // Resource 404s stay quiet
+    await expect(client.compareProduct("missing")).rejects.toBeInstanceOf(GamigeApiError);
+    expect(await client.getProductUrlsSafe("missing")).toEqual([]);
+
+    // Analysis 401/403/404 stay quiet; 500/405/non-JSON/malformed alert without throwing
+    expect((await client.getProductAnalysis("1")).found).toBe(false);
+    expect((await client.getProductAnalysis("2")).found).toBe(false);
+    expect((await client.getProductAnalysis("3")).found).toBe(false);
+    expect((await client.getProductAnalysis("4")).found).toBe(false);
+    expect((await client.getProductAnalysis("5")).found).toBe(false);
+    expect((await client.getProductAnalysis("6")).found).toBe(false);
+    expect((await client.getProductAnalysis("7")).found).toBe(false);
+
+    // Stuck fuel warming_up -> warning alert
+    const fuelRes = await client.getFuelPrices();
+    expect(fuelRes.warming_up).toBe(true);
+
+    const events = notifySpy.mock.calls.map((c) => ({
+      dedupeKey: c[0].dedupeKey,
+      severity: c[0].severity,
+    }));
+    expect(events).toEqual([
+      { dedupeKey: "gamige:contract_error:/api/search:404", severity: "critical" },
+      { dedupeKey: "gamige:contract_error:/api/fuel:401", severity: "critical" },
+      { dedupeKey: "gamige:contract_error:/api/mobile-operators:405", severity: "critical" },
+      { dedupeKey: "gamige:upstream_error:500", severity: "warning" },
+      { dedupeKey: "gamige:contract_error:/api/analysis/*:405", severity: "critical" },
+      { dedupeKey: "gamige:unexpected_response:/api/analysis/*", severity: "critical" },
+      { dedupeKey: "gamige:unexpected_response:/api/analysis/*", severity: "critical" },
+      { dedupeKey: "gamige:fuel_warming_up", severity: "warning" },
+    ]);
+    await alertService.flush();
+  });
 });
