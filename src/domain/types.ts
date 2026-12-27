@@ -230,6 +230,7 @@ export interface AggregatedBarcodeResult {
   sources: DataSource[];
   sourceStatus: SourceStatusMap;
   warnings: string[];
+  hints?: string[];
   product: FormattedProduct | null;
   comparison: FormattedCompareResult | null;
   nutrition: NormalizedNutritionAnalysis | null;
@@ -250,6 +251,7 @@ export interface CompactBarcodeResult {
   stores?: CompactCompareStore[];
   nutrition?: NormalizedNutritionAnalysis;
   warnings?: string[];
+  hints?: string[];
 }
 
 export interface NormalizedNutritionValues {

@@ -734,4 +734,71 @@ describe("formatters", () => {
       atcCode: "C09DA04",
     });
   });
+
+  it("forwards non-empty hints in formatCompactBarcodeResult and omits empty/undefined hints", () => {
+    const withHints = formatCompactBarcodeResult({
+      found: false,
+      barcode: "0000",
+      currency: "GEL",
+      sources: [],
+      sourceStatus: { gamige: "ok", dazoge: "ok" },
+      warnings: [],
+      hints: ["Barcode not found in tracked chains."],
+      product: null,
+      comparison: null,
+      nutrition: null,
+    });
+    expect(withHints.hints).toEqual(["Barcode not found in tracked chains."]);
+
+    const withEmptyHints = formatCompactBarcodeResult({
+      found: false,
+      barcode: "0000",
+      currency: "GEL",
+      sources: [],
+      sourceStatus: { gamige: "ok", dazoge: "ok" },
+      warnings: [],
+      hints: [],
+      product: null,
+      comparison: null,
+      nutrition: null,
+    });
+    expect("hints" in withEmptyHints).toBe(false);
+
+    const foundProd = formatProduct(
+      {
+        id: "1",
+        name: "Test Item",
+        prices: { Carrefour: 5.0 },
+        slug: "test-item",
+        storeType: "grocery",
+      },
+      "https://gamige.com",
+    );
+    const foundWithHints = formatCompactBarcodeResult({
+      found: true,
+      barcode: "4860051004237",
+      currency: "GEL",
+      sources: ["gamige"],
+      sourceStatus: { gamige: "ok", dazoge: "skipped" },
+      warnings: [],
+      hints: ["Optional note."],
+      product: foundProd,
+      comparison: null,
+      nutrition: null,
+    });
+    expect(foundWithHints.hints).toEqual(["Optional note."]);
+
+    const foundWithoutHints = formatCompactBarcodeResult({
+      found: true,
+      barcode: "4860051004237",
+      currency: "GEL",
+      sources: ["gamige"],
+      sourceStatus: { gamige: "ok", dazoge: "skipped" },
+      warnings: [],
+      product: foundProd,
+      comparison: null,
+      nutrition: null,
+    });
+    expect("hints" in foundWithoutHints).toBe(false);
+  });
 });

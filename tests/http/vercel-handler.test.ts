@@ -117,6 +117,8 @@ describe("Vercel /api/mcp stateless handler", () => {
     expect(initJson.result.serverInfo.name).toBe("Gamige");
     expect(initJson.result.instructions).toContain("Adapt the format");
     expect(initJson.result.instructions).toContain("unitPrice");
+    expect(initJson.result.instructions).toContain("Beyond catalog:");
+    expect(initJson.result.instructions).toContain("offer a web search");
     expect(initJson.result.instructions).not.toContain("Markdown table");
     const icons = initJson.result.serverInfo.icons ?? [];
     expect(icons.length).toBeGreaterThanOrEqual(4);

@@ -2811,6 +2811,192 @@ describe("PriceAggregatorService", () => {
       "jibe:გერკულესი",
     ]);
   });
+
+  it("emits conditional web-search hints only for unfiltered empty or genuinely sparse queries", async () => {
+    const emptyGamige = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({ results: [], total: 0, page: 1, limit: 100 }),
+    );
+    const emptyDazoge = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({ q: "rare-item", page: 1, hasMore: false, items: [] }),
+    );
+
+    const emptyAgg = createAggregator(emptyGamige, emptyDazoge);
+
+    // 1. Empty unfiltered query on page 1 -> empty hint
+    const emptyRes = await emptyAgg.searchProducts({ q: "იშვიათი ნივთი" });
+    expect(emptyRes.results).toEqual([]);
+    expect(emptyRes.hints).toEqual([
+      "No matches in tracked chains; you may briefly offer to search the web.",
+    ]);
+
+    // 2. Empty result with store filter -> no web-search hint
+    const storeFilteredEmpty = await emptyAgg.searchProducts({
+      q: "იშვიათი ნივთი",
+      store: "Carrefour",
+    });
+    expect(storeFilteredEmpty.hints).toEqual([]);
+
+    // 3. Empty result with category filter -> only category hint, no web-search hint
+    const categoryFilteredEmpty = await emptyAgg.searchProducts({
+      q: "იშვიათი ნივთი",
+      storeType: "grocery",
+      category: "dairy",
+    });
+    expect(categoryFilteredEmpty.hints.some((h) => h.includes("search the web"))).toBe(
+      false,
+    );
+
+    // 4. Empty result with allStores: true -> no web-search hint
+    const allStoresEmpty = await emptyAgg.searchProducts({
+      q: "იშვიათი ნივთი",
+      allStores: true,
+    });
+    expect(allStoresEmpty.hints).toEqual([]);
+
+    // 5. Empty result with omitted query -> no web-search hint
+    const noQueryEmpty = await emptyAgg.searchProducts({});
+    expect(noQueryEmpty.hints).toEqual([]);
+
+    // 6. Sparse result (1-2 items, <= 2 stores, !hasMore) -> sparse hint
+    const sparseGamige = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: [
+          {
+            id: "s1",
+            name: "უცნაური სოუსი 250მლ",
+            prices: { Carrefour: 9.5, Goodwill: 10.2 },
+            slug: "sauce-1",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 100,
+      }),
+    );
+    const sparseAgg = createAggregator(sparseGamige, emptyDazoge);
+    const sparseRes = await sparseAgg.searchProducts({ q: "უცნაური სოუსი" });
+    expect(sparseRes.hints).toEqual([
+      "Few matches in tracked chains; if the exact item is missing, you may briefly offer to search the web.",
+    ]);
+
+    // 7. Page 2 of sparse result -> no web-search hint
+    const page2Res = await sparseAgg.searchProducts({ q: "უცნაური სოუსი", page: 2 });
+    expect(page2Res.hints.some((h) => h.includes("search the web"))).toBe(false);
+
+    // 8. 1 merged product spanning 3+ stores -> no web-search hint
+    const multiStoreGamige = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: [
+          {
+            id: "m1",
+            name: "ნუტელა 350გ",
+            prices: { Carrefour: 12.9, Goodwill: 13.5, SPAR: 13.2 },
+            slug: "nutella-350",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 100,
+      }),
+    );
+    const multiStoreAgg = createAggregator(multiStoreGamige, emptyDazoge);
+    const multiStoreRes = await multiStoreAgg.searchProducts({ q: "ნუტელა 350გ" });
+    expect(multiStoreRes.hints).toEqual([]);
+
+    // 9. 1 dazoge product with storeCount >= 3 (even with prices.length === 1) -> no web-search hint
+    const dazogeStoreCountFetch = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        q: "ბურგერი",
+        page: 1,
+        hasMore: false,
+        items: [
+          {
+            name: "პოპულარული ნივთი 1ლ",
+            price: 500,
+            storeCount: 4,
+            store: { name: "ლიბრე" },
+            href: "/product/4860051003099/pop",
+          },
+        ],
+      }),
+    );
+    const dazogeCountAgg = createAggregator(emptyGamige, dazogeStoreCountFetch);
+    const dazogeCountRes = await dazogeCountAgg.searchProducts({ q: "პოპულარული ნივთი" });
+    expect(dazogeCountRes.results).toHaveLength(1);
+    expect(dazogeCountRes.hints).toEqual([]);
+
+    // 10. 3+ items -> no web-search hint
+    const plentifulGamige = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: [
+          { id: "p1", name: "პური 1", prices: { Carrefour: 1.2 }, slug: "p1", storeType: "grocery" },
+          { id: "p2", name: "პური 2", prices: { Carrefour: 1.4 }, slug: "p2", storeType: "grocery" },
+          { id: "p3", name: "პური 3", prices: { Carrefour: 1.6 }, slug: "p3", storeType: "grocery" },
+        ],
+        total: 3,
+        page: 1,
+        limit: 100,
+      }),
+    );
+    const plentifulAgg = createAggregator(plentifulGamige, emptyDazoge);
+    const plentifulRes = await plentifulAgg.searchProducts({ q: "პური" });
+    expect(plentifulRes.hints).toEqual([]);
+
+    // 11. hasMore === true even with <= 2 returned items -> no web-search hint
+    const hasMoreGamige = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResp({
+        results: [
+          { id: "h1", name: "ყავა 1", prices: { Carrefour: 9.0 }, slug: "h1", storeType: "grocery" },
+        ],
+        total: 300,
+        page: 1,
+        limit: 100,
+      }),
+    );
+    const hasMoreAgg = createAggregator(hasMoreGamige, emptyDazoge);
+    const hasMoreRes = await hasMoreAgg.searchProducts({ q: "ყავა", sort: "price_asc" });
+    expect(hasMoreRes.pagination.hasMore).toBe(true);
+    expect(hasMoreRes.hints).toEqual([]);
+  });
+
+  it("emits barcode hints only when lookupBarcode finds no product", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/search/barcode/0000000000000")) {
+        return jsonResp({ product: null });
+      }
+      if (url.includes("/api/search/barcode/4860051004237")) {
+        return jsonResp({
+          product: {
+            id: "12345678",
+            name: "რძე 1ლ",
+            barcode: "4860051004237",
+            prices: { Carrefour: 3.9 },
+            slug: "milk-1l",
+            storeType: "grocery",
+          },
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    });
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response("Not found", { status: 404 }),
+    );
+
+    const agg = createAggregator(gamigeFetch, dazogeFetch);
+
+    const missing = await agg.lookupBarcode("0000000000000");
+    expect(missing.found).toBe(false);
+    expect(missing.hints).toEqual([
+      "Barcode not found in tracked chains; try searching by product name or briefly offer to search the web.",
+    ]);
+
+    const found = await agg.lookupBarcode("4860051004237");
+    expect(found.found).toBe(true);
+    expect(found.hints).toBeUndefined();
+  });
 });
 
 describe("Impex integration", () => {

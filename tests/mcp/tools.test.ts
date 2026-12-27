@@ -328,6 +328,9 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
     expect(missing.product).toBeNull();
     expect("comparison" in missing).toBe(false);
     expect("nutrition" in missing).toBe(false);
+    expect(missing.hints).toEqual([
+      "Barcode not found in tracked chains; try searching by product name or briefly offer to search the web.",
+    ]);
 
     const found = parseToolJson(
       await mcpClient.callTool({
@@ -336,6 +339,7 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       }),
     );
     expect(found.found).toBe(true);
+    expect("hints" in found).toBe(false);
     expect("comparison" in found).toBe(false);
     expect("prices" in (found.product as Record<string, unknown>)).toBe(false);
     expect(found.bestDiscount).toEqual({
@@ -1185,5 +1189,77 @@ describe("Gamige MCP tools (InMemoryTransport)", () => {
       pharmacotherapeuticGroup: "ანგიოტენზინ II ანტაგონისტები, კომბინაციები",
       atcCode: "C09DA04",
     });
+  });
+
+  it("emits conditional web-search hints via search_products only when empty or sparse", async () => {
+    const gamigeFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const q = new URL(String(input)).searchParams.get("q") ?? "";
+      if (q === "empty-query") {
+        return jsonResp({ results: [], total: 0, page: 1, limit: 100 });
+      }
+      if (q === "sparse-query") {
+        return jsonResp({
+          results: [
+            {
+              id: "sp1",
+              name: "იშვიათი სუნელი 50გ",
+              prices: { Carrefour: 7.5 },
+              slug: "rare-spice",
+              storeType: "grocery",
+            },
+          ],
+          total: 1,
+          page: 1,
+          limit: 100,
+        });
+      }
+      return jsonResp({
+        results: [
+          {
+            id: "r1",
+            name: "პოპულარული რძე 1ლ",
+            prices: { Carrefour: 3.5, Goodwill: 3.7, SPAR: 3.6 },
+            slug: "pop-milk",
+            storeType: "grocery",
+          },
+        ],
+        total: 1,
+        page: 1,
+        limit: 100,
+      });
+    });
+    const dazogeFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResp({ q: "", page: 1, hasMore: false, items: [] }),
+    );
+
+    const { mcpClient } = await setup(gamigeFetch, dazogeFetch);
+
+    const empty = parseToolJson(
+      await mcpClient.callTool({
+        name: "search_products",
+        arguments: { q: "empty-query" },
+      }),
+    );
+    expect(empty.hints).toEqual([
+      "No matches in tracked chains; you may briefly offer to search the web.",
+    ]);
+
+    const sparse = parseToolJson(
+      await mcpClient.callTool({
+        name: "search_products",
+        arguments: { q: "sparse-query" },
+      }),
+    );
+    expect(sparse.hints).toEqual([
+      "Few matches in tracked chains; if the exact item is missing, you may briefly offer to search the web.",
+    ]);
+
+    const rich = parseToolJson(
+      await mcpClient.callTool({
+        name: "search_products",
+        arguments: { q: "milk" },
+      }),
+    );
+    expect("hints" in rich).toBe(false);
   });
 });

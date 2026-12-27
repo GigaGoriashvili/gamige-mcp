@@ -3373,6 +3373,33 @@ export class PriceAggregatorService {
           : "Category filtering is supported on gamige.com only, so dazoge.info-exclusive chains (e.g. ლიბრე, ჯიბე, ზღაპარი, გვირილა) were skipped. Run an additional search without 'category' (or filtered by 'store') if you need coverage of those chains.",
       );
     }
+    if (
+      Boolean(trimmedQuery) &&
+      page === 1 &&
+      !storeRaw &&
+      !category &&
+      !allStores
+    ) {
+      if (combined.length === 0) {
+        hints.push(
+          "No matches in tracked chains; you may briefly offer to search the web.",
+        );
+      } else if (!hasMore && combined.length <= 2) {
+        const maxItemStoreCount = combined.reduce(
+          (max, item) => Math.max(max, item.storeCount ?? 0, item.prices.length),
+          0,
+        );
+        const effectiveStoreCount = Math.max(
+          cheapestByStore.length,
+          maxItemStoreCount,
+        );
+        if (effectiveStoreCount <= 2) {
+          hints.push(
+            "Few matches in tracked chains; if the exact item is missing, you may briefly offer to search the web.",
+          );
+        }
+      }
+    }
 
     const filters: AggregatedSearchResult["filters"] = {
       storeType: storeType ?? null,
@@ -3762,6 +3789,9 @@ export class PriceAggregatorService {
         sources: [],
         sourceStatus,
         warnings,
+        hints: [
+          "Barcode not found in tracked chains; try searching by product name or briefly offer to search the web.",
+        ],
         product: null,
         comparison: null,
         nutrition: null,

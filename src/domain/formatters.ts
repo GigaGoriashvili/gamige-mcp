@@ -405,6 +405,9 @@ export function formatCompactBarcodeResult(
     if (result.warnings.length > 0) {
       base.warnings = result.warnings;
     }
+    if (result.hints && result.hints.length > 0) {
+      base.hints = result.hints;
+    }
     return base;
   }
 
@@ -501,6 +504,9 @@ export function formatCompactBarcodeResult(
   }
   if (result.warnings.length > 0) {
     base.warnings = result.warnings;
+  }
+  if (result.hints && result.hints.length > 0) {
+    base.hints = result.hints;
   }
 
   return base;
